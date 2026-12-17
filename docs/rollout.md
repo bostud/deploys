@@ -220,7 +220,9 @@ Identity ID не є секретом: його видно на сторінці 
 
 ## 8. zapys
 
-Подробиці: `zapys/docs/deployment.md`.
+Подробиці: `zapys/docs/first-deploy.md` (покроково: Infisical, VPS, deploys) і `zapys/docs/deployment.md`.
+
+zapys можна розгорнути й раніше, до кроків 5–6. Поки 80/443 тримає nginx, він пересилає домен zapys на Traefik через тимчасовий міст (`first-deploy.md` §4). Міст прибирається на кроці 6.
 
 - [ ] Заархівувати OpenSpec-зміну `manual-deploy`, потім `traefik-edge`.
 - [ ] DNS домену, Infisical `zapys:prod` (§1.1), `sudo install -d -o deploy -g deploy /opt/apps/zapys`.
