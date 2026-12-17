@@ -52,7 +52,7 @@ Organization → **Access Control → Machine Identities → Create**. Org role:
 
 ### `github-actions-teammochar` (TeamMochar/eventhub)
 
-eventhub належить організації TeamMochar. Workflows приватного `bostud/deploys` вона викликати не може, тож має власний workflow (`eventhub/.github/workflows/deploy.yml`) і окрему identity:
+eventhub належить організації TeamMochar, а `github-actions` пускає лише репозиторії bostud. Тому eventhub має власний workflow (`eventhub/.github/workflows/deploy.yml`) і окрему identity:
 
 | Поле | Значення |
 |---|---|

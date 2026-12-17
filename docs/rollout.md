@@ -14,10 +14,11 @@
 
 - [ ] `deploys`: `git push origin main && git push -f origin v1`.
 - [ ] Гілки `feature/traefik-deploy` у brands, zapys, newsboard, eventhub: push, PR. **Не мерджити** до кроків 1–4.
-- [ ] Видимість `bostud/deploys`. **zapys і newsboard публічні**, а GitHub не дає публічним репозиторіям викликати workflows приватного репозиторію: деплой упаде ще до старту з помилкою `workflow was not found`. Налаштування Access на це не впливає. Треба вибрати один варіант:
-  - **А (рекомендовано): зробити `bostud/deploys` публічним.** Settings → General → Danger Zone → Change visibility → Public. У репозиторії немає секретів: Identity ID не є секретом, а все інше лежить в Infisical. Чужий workflow, який викличе `bostud/deploys/...@v1`, отримає від Infisical `403`, бо його `repository_owner_id` і subject не bostud (§1.2). Налаштування Access тоді не потрібне.
-  - **Б: зробити zapys і newsboard приватними.** Тоді `bostud/deploys` → Settings → Actions → General → Access → **«Accessible from repositories owned by the user 'bostud'»**. Мінус: хвилини Actions для приватних репозиторіїв рахуються в ліміт безкоштовного плану.
-- [ ] Перевірка видимості: `curl -s -o /dev/null -w '%{http_code}\n' https://api.github.com/repos/bostud/<repo>`. `200` означає публічний, `404` — приватний. Зараз brands і deploys приватні, zapys і newsboard публічні.
+- [ ] **Зробити `bostud/deploys` публічним**: Settings → General → Danger Zone → Change visibility → Public.
+  - Навіщо: zapys і newsboard публічні, а GitHub не дає публічним репозиторіям викликати workflows приватного. Їхній деплой упав би ще до старту з помилкою `workflow was not found`, і налаштування Access цього не обходить.
+  - Чому це безпечно: у репозиторії й в історії немає секретів. Identity ID секретом не є, а все інше лежить в Infisical. Чужий workflow, який викличе `bostud/deploys/...@v1`, отримає від Infisical `403`, бо його `repository_owner_id` і subject не bostud (§1.2).
+  - Access (Settings → Actions → General) лишити як є: для публічного репозиторію він не потрібен.
+- [ ] Перевірка: `curl -s -o /dev/null -w '%{http_code}\n' https://api.github.com/repos/bostud/deploys` дає `200`. brands лишається приватним (`404`), і це не заважає: приватний репозиторій може викликати workflows публічного.
 
 ## 1. Infisical
 
@@ -64,7 +65,7 @@ Access Control → Machine Identities → **Create**, org role **No Access**. Au
 
 | | |
 |---|---|
-| Видимість | **публічний**. Спершу треба виконати крок 0, «Видимість `bostud/deploys`» |
+| Видимість | **публічний**, тому `bostud/deploys` теж має бути публічним (крок 0) |
 | Repository ID | `1487626443` |
 | Створено | 07.12.2026, тобто після 15.07.2026, тому GitHub видає subject у **незмінному форматі** з id |
 
@@ -134,7 +135,7 @@ newsboard налаштовується так само, з такими відм
 
 ### 1.3 Machine identity `github-actions-teammochar` (eventhub)
 
-Окрема identity, бо репозиторій організації TeamMochar не може викликати workflows приватного `bostud/deploys`.
+Окрема identity, бо `github-actions` пускає лише репозиторії bostud (`repository_owner_id`, `job_workflow_ref`). eventhub має власний workflow і в межах організації TeamMochar від `bostud/deploys` не залежить.
 
 | Поле | Значення |
 |---|---|
