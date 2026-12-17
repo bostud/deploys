@@ -1,0 +1,29 @@
+# __APP__ on the VPS: /opt/apps/__APP__/compose.yaml, released by
+# /opt/deploys/bin/deploy-app (bostud/deploys). .env is rendered from
+# Infisical project __APP__ on every deploy; APP_DOMAIN is required there.
+name: __APP__
+
+x-logging: &logging
+  driver: json-file
+  options: { max-size: "10m", max-file: "3" }
+
+services:
+  web:
+    image: ${IMAGE_REGISTRY:?}/__APP__-web:${IMAGE_TAG:?}
+    env_file: .env
+    # Only edge services join "proxy"; databases stay on the project network.
+    networks: [default, proxy]
+    labels:
+      traefik.enable: "true"
+      traefik.docker.network: ${PROXY_NETWORK:-proxy}
+      traefik.http.routers.__APP__.rule: Host(`${APP_DOMAIN:?}`)
+      traefik.http.routers.__APP__.tls: "true"
+      traefik.http.services.__APP__.loadbalancer.server.port: "__PORT__"
+    mem_limit: 256m
+    restart: unless-stopped
+    logging: *logging
+
+networks:
+  proxy:
+    name: ${PROXY_NETWORK:-proxy}
+    external: true

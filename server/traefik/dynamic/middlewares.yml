@@ -1,0 +1,19 @@
+# Shared middlewares, referenced as <name>@file. secure-headers and compress
+# are applied to every router on the websecure entry point (compose.yaml).
+http:
+  middlewares:
+    secure-headers:
+      headers:
+        stsSeconds: 31536000
+        contentTypeNosniff: true
+        referrerPolicy: strict-origin-when-cross-origin
+
+    # Skips text/event-stream and already encoded responses by default.
+    compress:
+      compress: {}
+
+    # Keeps stage copies of production sites out of search results.
+    noindex:
+      headers:
+        customResponseHeaders:
+          X-Robots-Tag: "noindex, nofollow"

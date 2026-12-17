@@ -1,0 +1,37 @@
+#!/usr/bin/env bash
+# Dumps one PostgreSQL service of the current app before a release. Called from
+# an app's pre-deploy.sh, which deploy-app runs in /opt/apps/<app>:
+#   /opt/deploys/bin/backup-postgres <compose service>
+# Writes backups/<app>-<UTC>-<tag12>.dump (custom format, pg_restore-able) and
+# then keeps the newest BACKUP_KEEP (default 3) dumps of this app. A failed
+# dump exits non-zero, which stops the deploy, and deletes nothing old.
+set -euo pipefail
+
+service="${1:?usage: $0 <compose service>}"
+app="${DEPLOY_APP:?run through deploy-app}"
+tag="${DEPLOY_TAG:-manual}"
+keep="${BACKUP_KEEP:-3}"
+[[ "$keep" =~ ^[1-9][0-9]*$ ]] || { echo "BACKUP_KEEP must be a positive integer, got: $keep" >&2; exit 1; }
+
+dc() { docker compose --env-file .env "$@"; }
+
+mkdir -p backups
+dump="backups/$app-$(date -u +%Y%m%dT%H%M%SZ)-${tag:0:12}.dump"
+
+# Written to .tmp and renamed only once it lists as a valid archive.
+dump_database() {
+  local listing
+  dc exec -T "$service" sh -c 'pg_dump --format=custom --compress=9 -U "$POSTGRES_USER" "$POSTGRES_DB"' > "$dump.tmp" || return 1
+  listing="$(dc exec -T "$service" pg_restore --list < "$dump.tmp")" || return 1
+  [ -n "$listing" ]
+}
+if ! dump_database; then
+  rm -f "$dump.tmp"
+  echo "backup of $service failed" >&2
+  exit 1
+fi
+mv "$dump.tmp" "$dump"
+echo "    $dump ($(du -h "$dump" | cut -f1))"
+
+# Only after a successful dump: names sort by UTC time, oldest first.
+find backups -maxdepth 1 -name "$app-*.dump" | sort | head -n -"$keep" | xargs -r rm -f --

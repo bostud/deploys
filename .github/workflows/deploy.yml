@@ -1,0 +1,224 @@
+# Reusable: releases already published images of one app to the VPS.
+#
+#   deploy:
+#     uses: bostud/deploys/.github/workflows/deploy.yml@v1
+#     permissions: { contents: read, id-token: write }
+#     with:
+#       app: myapp                          # /opt/apps/myapp on the server
+#       image-registry: ${{ needs.build.outputs.registry }}
+#       image-tag: ${{ github.sha }}
+#       infisical-project: myapp
+#       health-url: https://${APP_DOMAIN}/healthz
+#
+# Server access (vps-infra:/deploy) and the app's .env (<project>:<env>) come
+# from Infisical through OIDC: the caller repository needs no secrets
+# (docs/infisical.md). On the server it runs /opt/deploys/bin/deploy-app, or
+# the caller's own `remote-script <registry> <tag>`.
+name: deploy
+
+on:
+  workflow_call:
+    inputs:
+      app:
+        description: App directory /opt/apps/<app> and concurrency group, e.g. brands-prod
+        required: true
+        type: string
+      environment:
+        description: GitHub Environment recording the deployment (approvals, history)
+        required: false
+        type: string
+        default: production
+      image-registry:
+        description: e.g. ghcr.io/<owner> (build-push.yml output `registry`)
+        required: true
+        type: string
+      image-tag:
+        description: Image tag to release
+        required: true
+        type: string
+      files:
+        description: Repository files copied into /opt/apps/<app>/ (space or newline separated, flattened)
+        required: false
+        type: string
+        default: deploy/compose.yaml
+      remote-script:
+        description: Optional repository script run on the server instead of deploy-app, as `<script> <registry> <tag>`
+        required: false
+        type: string
+        default: ""
+      infisical-project:
+        description: Infisical project slug holding the app's .env
+        required: true
+        type: string
+      infisical-env:
+        description: Infisical environment slug
+        required: false
+        type: string
+        default: prod
+      infisical-path:
+        description: Infisical secret path
+        required: false
+        type: string
+        default: /
+      health-url:
+        description: URL polled for HTTP 200 after the release; ${VAR} is filled from the app's .env
+        required: false
+        type: string
+        default: ""
+    outputs:
+      origin:
+        description: scheme://host of the health URL, e.g. for smoke tests
+        value: ${{ jobs.deploy.outputs.origin }}
+
+env:
+  # Machine identity "github-actions" (docs/infisical.md). Not a secret: it
+  # only works for OIDC tokens of bostud's workflows.
+  INFISICAL_IDENTITY_ID: ""
+  INFISICAL_DOMAIN: https://app.infisical.com
+  INFISICAL_INFRA_PROJECT: vps-infra
+
+jobs:
+  deploy:
+    name: deploy ${{ inputs.app }} → VPS
+    runs-on: ubuntu-latest
+    environment:
+      name: ${{ inputs.environment }}
+      url: ${{ steps.health.outputs.origin }}
+    # Releases and rollbacks of one app queue up instead of cancelling each other.
+    concurrency:
+      group: deploy-${{ inputs.app }}
+      cancel-in-progress: false
+    outputs:
+      origin: ${{ steps.health.outputs.origin }}
+    env:
+      APP: ${{ inputs.app }}
+      IMAGE_REGISTRY: ${{ inputs.image-registry }}
+      IMAGE_TAG: ${{ inputs.image-tag }}
+      FILES: ${{ inputs.files }}
+      REMOTE_SCRIPT: ${{ inputs.remote-script }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Validate inputs
+        run: |
+          [ -n "$INFISICAL_IDENTITY_ID" ] || { echo "::error::INFISICAL_IDENTITY_ID is empty in bostud/deploys workflows (docs/infisical.md)"; exit 1; }
+          [[ "$APP" =~ ^[a-z0-9][a-z0-9-]*$ ]] || { echo "::error::invalid app: $APP"; exit 1; }
+          [[ "$IMAGE_REGISTRY" =~ ^ghcr\.io/[a-z0-9._-]+$ ]] || { echo "::error::invalid image-registry: $IMAGE_REGISTRY"; exit 1; }
+          [[ "$IMAGE_TAG" =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$ ]] || { echo "::error::invalid image-tag: $IMAGE_TAG"; exit 1; }
+          # shellcheck disable=SC2086 # word lists by design
+          for f in $FILES $REMOTE_SCRIPT; do
+            [ -f "$f" ] || { echo "::error::$f is not in the repository"; exit 1; }
+          done
+
+      - name: Server access (Infisical ${{ env.INFISICAL_INFRA_PROJECT }}:/deploy)
+        uses: Infisical/secrets-action@v1.0.18
+        with:
+          method: oidc
+          identity-id: ${{ env.INFISICAL_IDENTITY_ID }}
+          domain: ${{ env.INFISICAL_DOMAIN }}
+          project-slug: ${{ env.INFISICAL_INFRA_PROJECT }}
+          env-slug: prod
+          secret-path: /deploy
+
+      - name: Check server access settings
+        run: |
+          missing=()
+          for name in VPS_SSH_HOST VPS_SSH_USER VPS_SSH_KEY; do
+            [ -n "${!name:-}" ] || missing+=("$name")
+          done
+          if [ "${#missing[@]}" -gt 0 ]; then
+            echo "::error::not set in Infisical $INFISICAL_INFRA_PROJECT:/deploy: ${missing[*]} (docs/infisical.md)"
+            exit 1
+          fi
+
+      - name: App settings (Infisical ${{ inputs.infisical-project }}:${{ inputs.infisical-env }})
+        uses: Infisical/secrets-action@v1.0.18
+        with:
+          method: oidc
+          identity-id: ${{ env.INFISICAL_IDENTITY_ID }}
+          domain: ${{ env.INFISICAL_DOMAIN }}
+          project-slug: ${{ inputs.infisical-project }}
+          env-slug: ${{ inputs.infisical-env }}
+          secret-path: ${{ inputs.infisical-path }}
+          export-type: file
+          file-output-path: /.deploy-app.env
+
+      - name: Keep .env outside the workspace
+        run: |
+          install -m 600 "$GITHUB_WORKSPACE/.deploy-app.env" "$RUNNER_TEMP/app.env"
+          rm -f "$GITHUB_WORKSPACE/.deploy-app.env"
+          echo >> "$RUNNER_TEMP/app.env"
+
+      - name: Health URL
+        id: health
+        env:
+          HEALTH_URL: ${{ inputs.health-url }}
+        run: |
+          [ -n "$HEALTH_URL" ] || exit 0
+          # Infisical writes KEY='value' lines, so the file is valid shell.
+          # shellcheck disable=SC1091
+          url="$(set -a; . "$RUNNER_TEMP/app.env"; envsubst <<< "$HEALTH_URL")"
+          [[ "$url" =~ ^https?://[^/]+ ]] || { echo "::error::health-url '$HEALTH_URL' gave '$url'"; exit 1; }
+          echo "url=$url" >> "$GITHUB_OUTPUT"
+          echo "origin=${BASH_REMATCH[0]}" >> "$GITHUB_OUTPUT"
+
+      - name: Configure SSH
+        run: |
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "$VPS_SSH_KEY" > ~/.ssh/id_deploy
+          chmod 600 ~/.ssh/id_deploy
+          if [ -n "${VPS_SSH_KNOWN_HOSTS:-}" ]; then
+            printf '%s\n' "$VPS_SSH_KNOWN_HOSTS" > ~/.ssh/known_hosts
+          else
+            echo "::warning::VPS_SSH_KNOWN_HOSTS is not set in Infisical: trusting the host key from ssh-keyscan."
+            ssh-keyscan -t ed25519 "$VPS_SSH_HOST" > ~/.ssh/known_hosts 2>/dev/null
+            [ -s ~/.ssh/known_hosts ] || { echo "::error::ssh-keyscan got no key from the server"; exit 1; }
+          fi
+          printf 'Host target\n  HostName %s\n  User %s\n  IdentityFile ~/.ssh/id_deploy\n  StrictHostKeyChecking yes\n' \
+            "$VPS_SSH_HOST" "$VPS_SSH_USER" > ~/.ssh/config
+
+      - name: Upload files and .env
+        run: |
+          dir="/opt/apps/$APP"
+          # shellcheck disable=SC2029 # client-side expansion is intended
+          ssh target "test -d '$dir'" || { echo "::error::$dir does not exist on the server (docs/new-app.md)"; exit 1; }
+          # shellcheck disable=SC2086 # word lists by design
+          scp $FILES $REMOTE_SCRIPT "target:$dir/"
+          scp "$RUNNER_TEMP/app.env" "target:$dir/.env.next"
+          # The previous .env stays as .env.prev for a manual rollback.
+          # shellcheck disable=SC2029
+          ssh target "cd '$dir' && chmod 600 .env.next && { [ ! -f .env ] || cp -p .env .env.prev; } && mv .env.next .env"
+
+      - name: Registry login
+        env:
+          OWNER: ${{ github.repository_owner }}
+        run: |
+          if [ -z "${GHCR_READ_TOKEN:-}" ]; then echo "GHCR_READ_TOKEN not set: assuming public images or an existing login"; exit 0; fi
+          # shellcheck disable=SC2029
+          printf '%s' "$GHCR_READ_TOKEN" | ssh target "docker login ghcr.io -u '$OWNER' --password-stdin" >/dev/null
+
+      - name: Release
+        # A failed backup or migration stops here: the previous release keeps running.
+        run: |
+          dir="/opt/apps/$APP"
+          if [ -n "$REMOTE_SCRIPT" ]; then
+            script="$dir/$(basename "$REMOTE_SCRIPT")"
+            # shellcheck disable=SC2029
+            ssh target "chmod 755 '$script' && '$script' '$IMAGE_REGISTRY' '$IMAGE_TAG'"
+          else
+            # shellcheck disable=SC2029
+            ssh target "/opt/deploys/bin/deploy-app '$APP' '$IMAGE_REGISTRY' '$IMAGE_TAG'"
+          fi
+
+      - name: Health check (60s)
+        if: steps.health.outputs.url != ''
+        env:
+          URL: ${{ steps.health.outputs.url }}
+        run: |
+          for _ in $(seq 1 30); do
+            code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 3 "$URL" || true)
+            if [ "$code" = "200" ]; then echo "healthy: $URL"; exit 0; fi
+            sleep 2
+          done
+          echo "::error::$URL did not return 200 within 60s (last: $code)"
+          exit 1

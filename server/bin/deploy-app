@@ -1,0 +1,111 @@
+#!/usr/bin/env bash
+# Releases one app on this server. Run by .github/workflows/deploy.yml over SSH:
+#   /opt/deploys/bin/deploy-app <app> <registry> <tag>
+# in /opt/apps/<app>, which holds the compose file(s), .env (rendered from
+# Infisical by the workflow) and optionally pre-deploy.sh.
+#
+# Settings read from .env (all optional):
+#   COMPOSE_FILE   compose files, colon-separated   (default: compose.yaml)
+#   DATA_VOLUMES   external data volumes to create, space/comma-separated
+#   DB_SERVICES    services started (and waited for) before the backup
+#   BACKUP_KEEP    dumps kept by backup-postgres/backup-mongo (default: 3)
+#
+#   1. create the data volumes         - idempotent; external, so `down -v` never deletes them
+#   2. pull the release images         - a registry error changes nothing
+#   3. start the databases             - first deploy; a no-op afterwards
+#   4. pre-deploy.sh (backup)          - a failure stops before migrations
+#   5. migrate (profile "migrate")     - a failure keeps the old release running
+#   6. start the release, wait for healthchecks
+#   7. record the release in .deploy.env, drop old images of this app
+#
+# Never runs `down` and never removes volumes: data outlives every release.
+set -euo pipefail
+
+usage() { echo "usage: $0 <app> <registry> <tag>" >&2; exit 2; }
+[ "$#" -eq 3 ] || usage
+app="$1"
+registry="$2"
+tag="$3"
+[[ "$app" =~ ^[a-z0-9][a-z0-9-]*$ ]] || { echo "invalid app: $app" >&2; usage; }
+[[ "$registry" =~ ^[a-z0-9.:_/-]+$ ]] || { echo "invalid registry: $registry" >&2; usage; }
+[[ "$tag" =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$ ]] || { echo "invalid tag: $tag" >&2; usage; }
+
+# Where backup-postgres/backup-mongo live, for pre-deploy.sh.
+export DEPLOY_BIN
+DEPLOY_BIN="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
+# Tests point this at a scratch directory.
+dir="${DEPLOY_APPS_ROOT:-/opt/apps}/$app"
+[ -d "$dir" ] || { echo "$dir does not exist (docs/new-app.md)" >&2; exit 1; }
+cd "$dir"
+[ -f .env ] || { echo "$dir/.env is missing: deploy through the workflow, it renders .env from Infisical" >&2; exit 1; }
+
+# Reads KEY from .env without sourcing it: Infisical writes KEY='value', a
+# hand-written file may use KEY="value" or KEY=value.
+env_get() {
+  local value
+  value="$(sed -n "s/^$1=//p" .env | tail -n 1)"
+  case "$value" in
+    \'*\') value="${value:1:${#value}-2}" ;;
+    \"*\") value="${value:1:${#value}-2}" ;;
+  esac
+  printf '%s' "${value:-$2}"
+}
+
+export COMPOSE_FILE IMAGE_REGISTRY IMAGE_TAG DEPLOY_APP DEPLOY_TAG BACKUP_KEEP
+COMPOSE_FILE="$(env_get COMPOSE_FILE compose.yaml)"
+BACKUP_KEEP="$(env_get BACKUP_KEEP 3)"
+IMAGE_REGISTRY="$registry"
+IMAGE_TAG="$tag"
+DEPLOY_APP="$app"
+DEPLOY_TAG="$tag"
+read -r -a volumes <<< "$(env_get DATA_VOLUMES '' | tr ',' ' ')"
+read -r -a db_services <<< "$(env_get DB_SERVICES '' | tr ',' ' ')"
+
+step() { printf '==> %s\n' "$*"; }
+# The shell's IMAGE_* win over .env; pre-deploy.sh inherits the same view.
+dc() { docker compose --env-file .env "$@"; }
+
+if [ "${#volumes[@]}" -gt 0 ]; then
+  step "volumes: ${volumes[*]}"
+  for volume in "${volumes[@]}"; do
+    docker volume create "$volume" >/dev/null
+  done
+fi
+
+step "pull $app $tag"
+dc --profile migrate pull --quiet
+
+if [ "${#db_services[@]}" -gt 0 ]; then
+  step "databases: ${db_services[*]}"
+  dc up -d --wait --wait-timeout 120 "${db_services[@]}"
+fi
+
+if [ -f pre-deploy.sh ]; then
+  step "pre-deploy.sh"
+  if ! bash ./pre-deploy.sh; then
+    echo "pre-deploy.sh failed: nothing was migrated, the running release is unchanged" >&2
+    exit 1
+  fi
+fi
+
+if grep -qx migrate <<< "$(dc --profile migrate config --services)"; then
+  step "migrate"
+  dc --profile migrate run --rm migrate
+fi
+
+step "start release $tag"
+dc up -d --wait --wait-timeout 180 --remove-orphans
+
+printf 'IMAGE_REGISTRY=%s\nIMAGE_TAG=%s\n' "$registry" "$tag" > .deploy.env
+
+# Keep the three newest images of each of this app's repositories for quick
+# rollbacks; images used by a container cannot be removed anyway.
+step "prune old images"
+dc --profile migrate config --images | sed 's/:[^:/]*$//' | sort -u | while read -r repo; do
+  [[ "$repo" == "$registry"/* ]] || continue
+  docker image ls "$repo" --format '{{.Repository}}:{{.Tag}}' | tail -n +4 \
+    | while read -r image; do docker image rm "$image" >/dev/null 2>&1 || true; done
+done
+
+step "deployed $app $tag"

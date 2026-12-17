@@ -1,0 +1,36 @@
+#!/usr/bin/env bash
+# Dumps one MongoDB service of the current app before a release. Called from
+# an app's pre-deploy.sh, which deploy-app runs in /opt/apps/<app>:
+#   /opt/deploys/bin/backup-mongo <compose service>
+# Writes backups/<app>-<UTC>-<tag12>.archive.gz (mongorestore --archive --gzip)
+# and then keeps the newest BACKUP_KEEP (default 3) archives of this app. A
+# failed dump exits non-zero, which stops the deploy, and deletes nothing old.
+set -euo pipefail
+
+service="${1:?usage: $0 <compose service>}"
+app="${DEPLOY_APP:?run through deploy-app}"
+tag="${DEPLOY_TAG:-manual}"
+keep="${BACKUP_KEEP:-3}"
+[[ "$keep" =~ ^[1-9][0-9]*$ ]] || { echo "BACKUP_KEEP must be a positive integer, got: $keep" >&2; exit 1; }
+
+dc() { docker compose --env-file .env "$@"; }
+
+mkdir -p backups
+archive="backups/$app-$(date -u +%Y%m%dT%H%M%SZ)-${tag:0:12}.archive.gz"
+
+# Written to .tmp and renamed only once mongorestore can read all of it.
+dump_database() {
+  dc exec -T "$service" mongodump --quiet --archive --gzip > "$archive.tmp" || return 1
+  [ -s "$archive.tmp" ] || return 1
+  dc exec -T "$service" mongorestore --quiet --archive --gzip --dryRun < "$archive.tmp"
+}
+if ! dump_database; then
+  rm -f "$archive.tmp"
+  echo "backup of $service failed" >&2
+  exit 1
+fi
+mv "$archive.tmp" "$archive"
+echo "    $archive ($(du -h "$archive" | cut -f1))"
+
+# Only after a successful dump: names sort by UTC time, oldest first.
+find backups -maxdepth 1 -name "$app-*.archive.gz" | sort | head -n -"$keep" | xargs -r rm -f --

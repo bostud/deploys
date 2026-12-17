@@ -1,0 +1,114 @@
+# Installs the edge stack and server scripts on the VPS: server/traefik →
+# /opt/traefik, server/bin → /opt/deploys/bin. Runs on changes under server/
+# and by hand. The server must be bootstrapped first (docs/server-setup.md).
+name: server
+
+on:
+  push:
+    branches: [main]
+    paths: ["server/**", ".github/workflows/server.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write
+
+env:
+  # See deploy.yml.
+  INFISICAL_IDENTITY_ID: ""
+  INFISICAL_DOMAIN: https://app.infisical.com
+  INFISICAL_INFRA_PROJECT: vps-infra
+
+jobs:
+  install:
+    name: traefik + deploy scripts → VPS
+    runs-on: ubuntu-latest
+    environment: production
+    concurrency:
+      group: server
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Validate settings
+        run: '[ -n "$INFISICAL_IDENTITY_ID" ] || { echo "::error::INFISICAL_IDENTITY_ID is empty (docs/infisical.md)"; exit 1; }'
+
+      - name: Server access (Infisical ${{ env.INFISICAL_INFRA_PROJECT }}:/deploy)
+        uses: Infisical/secrets-action@v1.0.18
+        with:
+          method: oidc
+          identity-id: ${{ env.INFISICAL_IDENTITY_ID }}
+          domain: ${{ env.INFISICAL_DOMAIN }}
+          project-slug: ${{ env.INFISICAL_INFRA_PROJECT }}
+          env-slug: prod
+          secret-path: /deploy
+
+      - name: Traefik settings (Infisical ${{ env.INFISICAL_INFRA_PROJECT }}:/traefik)
+        uses: Infisical/secrets-action@v1.0.18
+        with:
+          method: oidc
+          identity-id: ${{ env.INFISICAL_IDENTITY_ID }}
+          domain: ${{ env.INFISICAL_DOMAIN }}
+          project-slug: ${{ env.INFISICAL_INFRA_PROJECT }}
+          env-slug: prod
+          secret-path: /traefik
+          export-type: file
+          file-output-path: /.traefik.env
+
+      - name: Keep .env outside the workspace
+        run: |
+          install -m 600 "$GITHUB_WORKSPACE/.traefik.env" "$RUNNER_TEMP/traefik.env"
+          rm -f "$GITHUB_WORKSPACE/.traefik.env"
+          echo >> "$RUNNER_TEMP/traefik.env"
+          for name in ACME_EMAIL DASHBOARD_AUTH; do
+            grep -q "^$name=" "$RUNNER_TEMP/traefik.env" || { echo "::error::$name is not set in Infisical $INFISICAL_INFRA_PROJECT:/traefik"; exit 1; }
+          done
+
+      - name: Configure SSH
+        run: |
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "$VPS_SSH_KEY" > ~/.ssh/id_deploy
+          chmod 600 ~/.ssh/id_deploy
+          if [ -n "${VPS_SSH_KNOWN_HOSTS:-}" ]; then
+            printf '%s\n' "$VPS_SSH_KNOWN_HOSTS" > ~/.ssh/known_hosts
+          else
+            echo "::warning::VPS_SSH_KNOWN_HOSTS is not set in Infisical: trusting the host key from ssh-keyscan."
+            ssh-keyscan -t ed25519 "$VPS_SSH_HOST" > ~/.ssh/known_hosts 2>/dev/null
+            [ -s ~/.ssh/known_hosts ] || { echo "::error::ssh-keyscan got no key from the server"; exit 1; }
+          fi
+          printf 'Host target\n  HostName %s\n  User %s\n  IdentityFile ~/.ssh/id_deploy\n  StrictHostKeyChecking yes\n' \
+            "$VPS_SSH_HOST" "$VPS_SSH_USER" > ~/.ssh/config
+
+      - name: Check bootstrap
+        run: |
+          ssh target 'test -w /opt/traefik && test -w /opt/deploys/bin && test -f /opt/traefik/acme/acme.json && docker network inspect proxy >/dev/null' \
+            || { echo "::error::the server is not bootstrapped: run server/bootstrap.sh (docs/server-setup.md)"; exit 1; }
+
+      - name: Install deploy scripts
+        run: |
+          scp server/bin/* target:/opt/deploys/bin/
+          ssh target 'chmod 755 /opt/deploys/bin/*'
+
+      - name: Install traefik configuration
+        run: |
+          scp server/traefik/compose.yaml target:/opt/traefik/
+          scp "$RUNNER_TEMP/traefik.env" target:/opt/traefik/.env.next
+          ssh target 'cd /opt/traefik && chmod 600 .env.next && mv .env.next .env'
+          # New files first, then remove the ones no longer in the repository,
+          # so the file provider never sees an empty directory.
+          scp server/traefik/dynamic/*.yml target:/opt/traefik/dynamic/
+          keep="$(cd server/traefik/dynamic && echo *.yml)"
+          # shellcheck disable=SC2029 # client-side expansion is intended
+          ssh target "cd /opt/traefik/dynamic && for f in *.yml; do case ' $keep ' in *\" \$f \"*) ;; *) rm -f \"\$f\";; esac; done"
+
+      - name: Registry login
+        env:
+          OWNER: ${{ github.repository_owner }}
+        run: |
+          if [ -z "${GHCR_READ_TOKEN:-}" ]; then echo "GHCR_READ_TOKEN not set: skipping"; exit 0; fi
+          # shellcheck disable=SC2029
+          printf '%s' "$GHCR_READ_TOKEN" | ssh target "docker login ghcr.io -u '$OWNER' --password-stdin" >/dev/null
+
+      - name: Start traefik
+        # Compose recreates the containers only when compose.yaml or .env changed.
+        run: ssh target 'cd /opt/traefik && docker compose up -d --wait --wait-timeout 60 --remove-orphans && docker compose ps'

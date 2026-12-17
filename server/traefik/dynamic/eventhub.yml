@@ -1,0 +1,28 @@
+# eventhub (TeamMochar/eventhub) runs its own nginx container published on
+# host port 1338; it has no Traefik labels, so it is routed from here.
+# One router per host: a host whose DNS record is missing fails only its own
+# certificate, not the others. www.telegrambot.podiya.space was in the old
+# nginx block too; add a router for it only if `dig +short` resolves it.
+http:
+  routers:
+    eventhub-site:
+      rule: Host(`podiya.space`)
+      entryPoints: [websecure]
+      service: eventhub
+      tls: {}
+    eventhub-site-www:
+      rule: Host(`www.podiya.space`)
+      entryPoints: [websecure]
+      service: eventhub
+      tls: {}
+    eventhub-bot:
+      rule: Host(`telegrambot.podiya.space`)
+      entryPoints: [websecure]
+      service: eventhub
+      tls: {}
+
+  services:
+    eventhub:
+      loadBalancer:
+        servers:
+          - url: http://host.docker.internal:1338

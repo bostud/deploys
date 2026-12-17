@@ -1,0 +1,36 @@
+# Releases __APP__ to the VPS (bostud/deploys, docs/new-app.md):
+# Actions → deploy → Run workflow on main. Settings live in Infisical project
+# __APP__ (env prod); this repository needs no secrets.
+name: deploy
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    if: github.ref == 'refs/heads/main'
+    uses: bostud/deploys/.github/workflows/build-push.yml@v1
+    permissions:
+      contents: read
+      packages: write
+    with:
+      images: '[{"name": "__APP__-web", "context": "__CONTEXT__", "dockerfile": "__DOCKERFILE__"}]'
+      tags: ${{ github.sha }}
+      skip-if-exists: true
+
+  deploy:
+    needs: build
+    uses: bostud/deploys/.github/workflows/deploy.yml@v1
+    permissions:
+      contents: read
+      id-token: write
+    with:
+      app: __APP__
+      image-registry: ${{ needs.build.outputs.registry }}
+      image-tag: ${{ github.sha }}
+      files: __FILES__
+      infisical-project: __APP__
+      health-url: https://${APP_DOMAIN}__HEALTH__

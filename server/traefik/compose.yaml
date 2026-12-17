@@ -1,0 +1,101 @@
+# The shared edge of the VPS: /opt/traefik/compose.yaml, installed by
+# .github/workflows/server.yml (docs/server-setup.md).
+# .env (rendered from Infisical vps-infra:/traefik) sets ACME_EMAIL and the
+# dashboard; HTTP_PORT/HTTPS_PORT move the listeners off 80/443 while host
+# nginx still owns them (docs/migrate-from-nginx.md).
+# Static configuration lives in `command` rather than traefik.yml: compose can
+# interpolate .env into flags, while Traefik cannot read env vars inside a file.
+# TRAEFIK_NAME, PROXY_NETWORK, ACME_CA_SERVER are overridden only by tests.
+name: ${TRAEFIK_NAME:-traefik}
+
+x-logging: &logging
+  driver: json-file
+  options: { max-size: "10m", max-file: "3" }
+
+services:
+  # Traefik reads the Docker API through this proxy, never the socket itself:
+  # only container listing/inspection and events are allowed, nothing that
+  # starts, stops or execs.
+  socket-proxy:
+    image: tecnativa/docker-socket-proxy:v0.5.0
+    environment:
+      CONTAINERS: 1
+      EVENTS: 1
+      PING: 1
+      VERSION: 1
+    volumes: ["/var/run/docker.sock:/var/run/docker.sock:ro"]
+    networks: [socket]
+    mem_limit: 64m
+    restart: unless-stopped
+    logging: *logging
+
+  traefik:
+    image: traefik:v3.8.2
+    command:
+      - --global.checkNewVersion=false
+      - --global.sendAnonymousUsage=false
+      - --log.level=INFO
+      - --accesslog=true
+      - --api.dashboard=true
+      - --ping.entryPoint=ping
+      - --entryPoints.ping.address=:8082
+      - --entryPoints.web.address=:80
+      - --entryPoints.web.http.redirections.entryPoint.to=websecure
+      - --entryPoints.web.http.redirections.entryPoint.scheme=https
+      - --entryPoints.web.http.redirections.entryPoint.permanent=true
+      - --entryPoints.websecure.address=:443
+      # Every router on websecure gets a certificate for the hosts in its rule
+      # and the shared middlewares, so app labels only need `tls=true`.
+      - --entryPoints.websecure.http.tls.certResolver=le
+      - --entryPoints.websecure.http.middlewares=secure-headers@file,compress@file
+      # Request bodies may take up to 10 minutes to arrive (eventhub uploads);
+      # responses have no write timeout, so long LLM calls and SSE are not cut.
+      - --entryPoints.websecure.transport.respondingTimeouts.readTimeout=600s
+      - --certificatesResolvers.le.acme.email=${ACME_EMAIL:?set in .env}
+      - --certificatesResolvers.le.acme.storage=/acme/acme.json
+      - --certificatesResolvers.le.acme.httpChallenge.entryPoint=web
+      - --certificatesResolvers.le.acme.caServer=${ACME_CA_SERVER:-https://acme-v02.api.letsencrypt.org/directory}
+      - --providers.docker.endpoint=tcp://socket-proxy:2375
+      - --providers.docker.exposedByDefault=false
+      - --providers.docker.network=${PROXY_NETWORK:-proxy}
+      - --providers.file.directory=/etc/traefik/dynamic
+      - --providers.file.watch=true
+    ports:
+      - "${HTTP_PORT:-80}:80"
+      - "${HTTPS_PORT:-443}:443"
+    volumes:
+      - ./dynamic:/etc/traefik/dynamic:ro
+      # acme.json holds every issued certificate; losing it means re-issuing
+      # all of them and running into Let's Encrypt rate limits.
+      - ./acme:/acme
+    # Services that run outside Docker networks (eventhub's nginx on host port
+    # 1338) are reached through the host gateway.
+    extra_hosts: ["host.docker.internal:host-gateway"]
+    networks: [proxy, socket]
+    depends_on: [socket-proxy]
+    healthcheck:
+      test: ["CMD", "traefik", "healthcheck", "--ping.entryPoint=ping", "--entryPoints.ping.address=:8082"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+    labels:
+      traefik.enable: "true"
+      traefik.http.routers.traefik-dashboard.rule: Host(`${DASHBOARD_HOST:-traefik.localhost}`)
+      traefik.http.routers.traefik-dashboard.entryPoints: websecure
+      traefik.http.routers.traefik-dashboard.tls: "true"
+      traefik.http.routers.traefik-dashboard.service: api@internal
+      traefik.http.routers.traefik-dashboard.middlewares: traefik-dashboard-auth
+      # htpasswd -nbB <user> <password>; `$` must stay literal, Infisical's
+      # single-quoted .env lines keep it so.
+      traefik.http.middlewares.traefik-dashboard-auth.basicauth.users: ${DASHBOARD_AUTH:?set in .env}
+    mem_limit: 256m
+    restart: unless-stopped
+    logging: *logging
+
+networks:
+  # Shared by every app's edge services; created once by bootstrap.sh.
+  proxy:
+    name: ${PROXY_NETWORK:-proxy}
+    external: true
+  socket:
+    internal: true

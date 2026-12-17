@@ -1,0 +1,152 @@
+# Reusable: builds an app's images and pushes them to ghcr.io/<owner>.
+#
+#   build:
+#     uses: bostud/deploys/.github/workflows/build-push.yml@v1
+#     permissions: { contents: read, packages: write }   # + id-token: write with infisical-project
+#     with:
+#       images: |
+#         [{"name": "myapp-api", "context": "apps/api"},
+#          {"name": "myapp-web", "context": ".", "dockerfile": "apps/web/Dockerfile",
+#           "build-args": "PUBLIC_URL=https://${APP_DOMAIN}"}]
+#       tags: ${{ github.sha }}
+#       skip-if-exists: true
+#       infisical-project: myapp       # only if build-args use ${VAR} from the app's .env
+#
+# Images are ghcr.io/<owner>/<name>:<tag> for every line of `tags`.
+name: build-push
+
+on:
+  workflow_call:
+    inputs:
+      images:
+        description: 'JSON array of {"name", "context", "dockerfile"?, "build-args"?}; build-args are KEY=value lines'
+        required: true
+        type: string
+      tags:
+        description: Image tags, one per line; the first one is checked by skip-if-exists
+        required: true
+        type: string
+      skip-if-exists:
+        description: Skip the build when the first tag is already published (re-runs of the same commit)
+        required: false
+        type: boolean
+        default: false
+      infisical-project:
+        description: Infisical project slug whose secrets fill ${VAR} in build-args (optional)
+        required: false
+        type: string
+        default: ""
+      infisical-env:
+        description: Infisical environment slug
+        required: false
+        type: string
+        default: prod
+    outputs:
+      registry:
+        description: ghcr.io/<owner>, lowercase
+        value: ${{ jobs.build.outputs.registry }}
+
+env:
+  # See deploy.yml.
+  INFISICAL_IDENTITY_ID: ""
+  INFISICAL_DOMAIN: https://app.infisical.com
+
+jobs:
+  build:
+    name: image ${{ matrix.name }}
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        include: ${{ fromJSON(inputs.images) }}
+    outputs:
+      registry: ${{ steps.refs.outputs.registry }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Image references
+        id: refs
+        env:
+          NAME: ${{ matrix.name }}
+          TAGS: ${{ inputs.tags }}
+        run: |
+          [[ "$NAME" =~ ^[a-z0-9][a-z0-9._-]*$ ]] || { echo "::error::invalid image name: $NAME"; exit 1; }
+          registry="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}"
+          refs=()
+          while IFS= read -r tag; do
+            tag="$(echo "$tag" | xargs)"
+            [ -n "$tag" ] || continue
+            [[ "$tag" =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$ ]] || { echo "::error::invalid tag: $tag"; exit 1; }
+            refs+=("$registry/$NAME:$tag")
+          done <<< "$TAGS"
+          [ "${#refs[@]}" -gt 0 ] || { echo "::error::no tags"; exit 1; }
+          {
+            echo "registry=$registry"
+            echo "first=${refs[0]}"
+            echo "tags<<EOF"; printf '%s\n' "${refs[@]}"; echo "EOF"
+          } >> "$GITHUB_OUTPUT"
+
+      - uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # A re-run of the same commit reuses the published image instead of rebuilding it.
+      - name: Already published?
+        id: existing
+        env:
+          IMAGE: ${{ steps.refs.outputs.first }}
+          SKIP: ${{ inputs.skip-if-exists }}
+        run: |
+          if [ "$SKIP" = true ] && docker manifest inspect "$IMAGE" >/dev/null 2>&1; then
+            echo "found=true" >> "$GITHUB_OUTPUT"
+            echo "$IMAGE is already published, skipping the build"
+          else
+            echo "found=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: App settings for build-args (Infisical ${{ inputs.infisical-project }}:${{ inputs.infisical-env }})
+        if: steps.existing.outputs.found != 'true' && inputs.infisical-project != ''
+        uses: Infisical/secrets-action@v1.0.18
+        with:
+          method: oidc
+          identity-id: ${{ env.INFISICAL_IDENTITY_ID }}
+          domain: ${{ env.INFISICAL_DOMAIN }}
+          project-slug: ${{ inputs.infisical-project }}
+          env-slug: ${{ inputs.infisical-env }}
+          export-type: file
+          file-output-path: /.build-app.env
+
+      - name: Build args
+        id: args
+        if: steps.existing.outputs.found != 'true'
+        env:
+          BUILD_ARGS: ${{ matrix['build-args'] }}
+        run: |
+          envfile="$RUNNER_TEMP/build.env"
+          : > "$envfile"
+          if [ -f "$GITHUB_WORKSPACE/.build-app.env" ]; then
+            install -m 600 "$GITHUB_WORKSPACE/.build-app.env" "$envfile"
+            rm -f "$GITHUB_WORKSPACE/.build-app.env"
+          fi
+          # Infisical writes KEY='value' lines, so the file is valid shell.
+          # shellcheck disable=SC1090
+          args="$(set -a; . "$envfile"; envsubst <<< "$BUILD_ARGS")"
+          { echo "args<<EOF"; echo "$args"; echo "EOF"; } >> "$GITHUB_OUTPUT"
+
+      - if: steps.existing.outputs.found != 'true'
+        uses: docker/setup-buildx-action@v4
+
+      - if: steps.existing.outputs.found != 'true'
+        uses: docker/build-push-action@v7
+        with:
+          context: ${{ matrix.context }}
+          file: ${{ matrix.dockerfile }}
+          build-args: ${{ steps.args.outputs.args }}
+          push: true
+          tags: ${{ steps.refs.outputs.tags }}
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+          cache-from: type=gha,scope=${{ matrix.name }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.name }}
