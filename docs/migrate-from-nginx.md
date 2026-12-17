@@ -140,6 +140,10 @@ sudo rm -f /etc/systemd/system/brands-backup@.* && sudo systemctl daemon-reload
 - Видалити старі GitHub secrets: `PROD_SSH_*`, `STAGE_SSH_*` у brands.
 - За бажанням прибрати loopback-порти brands (`ports: !reset []` в override-файлах), бо вони більше не потрібні.
 
-## 7. zapys і newsboard
+## 7. eventhub на labels (без nginx-контейнера)
+
+На кроці 4 eventhub працює далі як раніше: Traefik веде його на порт 1338 через `dynamic/eventhub.yml`. Перехід на власні labels, `/opt/apps/eventhub` і закриття публічних портів PostgreSQL `5555` і RabbitMQ `5672` описано в `eventhub/docs/deployment.md` (гілка `feature/traefik-deploy` репозиторію TeamMochar/eventhub), розділ «Перехід зі старого розгортання». Після нього видалити `server/traefik/dynamic/eventhub.yml` звідси.
+
+## 8. zapys і newsboard
 
 Обидва застосунки нові. Після кроку 4 для кожного: DNS → Infisical-проєкт → `sudo install -d -o deploy -g deploy /opt/apps/<app>` → Actions → deploy. Деталі в `docs/deployment.md` кожного репозиторію.

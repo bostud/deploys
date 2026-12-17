@@ -19,28 +19,66 @@ app.infisical.com (або eu.infisical.com; тоді змінити `INFISICAL_D
 | `brands` | `staging`, `prod` | `/` | ключі `deploy/.env` + `COMPOSE_FILE`, `DATA_VOLUMES`, `DB_SERVICES` (див. `brands/deploy/DO-SETUP.md`) |
 | `zapys` | `prod` | `/` | серверні ключі з `zapys/.env.example` + `APP_DOMAIN` |
 | `newsboard` | `prod` | `/` | ключі з `newsboard/deploy/.env.example` |
+| `eventhub` | `prod` | `/` | ключі з `eventhub/deploy/.env.example` (див. `eventhub/docs/deployment.md`) |
 
 Середовища за замовчуванням (`dev`, `staging`, `prod`) можна лишити: використовуються лише `staging` і `prod`.
 
-## 2. Machine identity з OIDC
+## 2. Machine identities з OIDC
 
-Organization Settings → Access Control → Identities → **Create identity** `github-actions` (org role: No Access) → Authentication → **OIDC Auth**:
+Organization → **Access Control → Machine Identities → Create**. Org role: **No Access**: доступ надається лише на рівні проєктів. Далі **Authentication**: видалити Universal Auth, додати **OIDC Auth**.
+
+### `github-actions` (репозиторії bostud: brands, zapys, newsboard, deploys)
 
 | Поле | Значення |
 |---|---|
 | OIDC Discovery URL | `https://token.actions.githubusercontent.com` |
 | Issuer | `https://token.actions.githubusercontent.com` |
-| Subject | `repo:bostud/*` |
+| CA Certificate | порожньо |
+| Subject | `repo:{bostud,bostud@25035960}/*` |
 | Audiences | `https://github.com/bostud` |
-| Claims | `job_workflow_ref` = `bostud/deploys/.github/workflows/**` |
-| Access Token TTL | `600` |
+| Claims | `repository_owner_id` = `25035960`; `job_workflow_ref` = `bostud/deploys/.github/workflows/*` |
+| Access Token TTL / Max TTL | `600` / `600` (деплою вистачає 10 хв, токен не живе довше) |
+| Max Number of Uses | `0` |
 
-- Claim `job_workflow_ref` обмежує доступ: секрети отримують **лише** workflows із `bostud/deploys` (reusable `deploy.yml`/`build-push.yml` і `server.yml`). Workflow, дописаний в будь-який інший репозиторій, отримає відмову.
-- Якщо UI не приймає glob у Claims, вкажіть точні значення через кому: `bostud/deploys/.github/workflows/deploy.yml@refs/tags/v1`, `.../build-push.yml@refs/tags/v1`, `.../server.yml@refs/heads/main`.
+Що перевіряє кожне поле:
+- **Subject** приймає обидва формати GitHub. Старі репозиторії мають `repo:bostud/brands:…`. Репозиторії, створені після 15.07.2026, мають незмінний формат `repo:bostud@25035960/deploys@<repo id>:…`, а `bostud/deploys` буде саме таким. В Infisical `*` збігається з будь-якими символами, включно з `/` і `:`.
+- **`repository_owner_id`** — числовий id акаунта bostud. На відміну від імені, його не можна перехопити, перейменувавши чи перестворивши акаунт.
+- **`job_workflow_ref`** пропускає лише workflows із `bostud/deploys` (reusable `deploy.yml` і `build-push.yml`, а також `server.yml`). Workflow, дописаний будь-де ще, отримає `403`, навіть у репозиторії bostud.
+- `25035960` — `id` з `https://api.github.com/users/bostud`.
 
-Потім у кожному проєкті (`vps-infra`, `brands`, `zapys`, `newsboard`) → Access Control → Machine Identities → **Add** `github-actions` з роллю **Viewer**.
+Проєкти: `vps-infra`, `brands`, `zapys`, `newsboard` → Access Control → Machine Identities → **Add** → `github-actions`, роль **Viewer**.
 
-**Identity ID** (Identities → `github-actions`) вписати в `INFISICAL_IDENTITY_ID` у `.github/workflows/{deploy,build-push,server}.yml` цього репозиторію. Це не секрет. Після цього закомітити і перемістити тег `v1`.
+### `github-actions-teammochar` (TeamMochar/eventhub)
+
+eventhub належить організації TeamMochar. Workflows приватного `bostud/deploys` вона викликати не може, тож має власний workflow (`eventhub/.github/workflows/deploy.yml`) і окрему identity:
+
+| Поле | Значення |
+|---|---|
+| OIDC Discovery URL, Issuer | `https://token.actions.githubusercontent.com` |
+| Subject | `repo:{TeamMochar/eventhub,TeamMochar@152931729/eventhub@*}:environment:production` |
+| Audiences | `https://github.com/TeamMochar` |
+| Claims | `repository_owner_id` = `152931729` |
+| Access Token TTL / Max TTL | `600` / `600` |
+
+- Subject вимагає `environment:production`, тож токен дає лише job деплою.
+- Проєкти: `eventhub` (Viewer), `vps-infra` (Viewer; або кастомна роль із читанням лише шляху `/deploy`).
+
+### Identity ID у workflows
+
+**Identity ID** не є секретом (сторінка identity → ID).
+- `github-actions` → `INFISICAL_IDENTITY_ID` у `.github/workflows/{deploy,build-push,server}.yml` цього репозиторію:
+  ```bash
+  sed -i 's/^  INFISICAL_IDENTITY_ID: ""/  INFISICAL_IDENTITY_ID: "<id>"/' .github/workflows/{deploy,build-push,server}.yml
+  git commit -am "Set the Infisical identity" && git tag -f v1 && git push origin main && git push -f origin v1
+  ```
+- `github-actions-teammochar` → `INFISICAL_IDENTITY_ID` у `eventhub/.github/workflows/deploy.yml`.
+
+### Якщо логін повертає 403
+
+Infisical відповідає 403, коли subject, audience чи claims не збігаються. Справжні значення токена можна подивитися через [github/actions-oidc-debugger](https://github.com/github/actions-oidc-debugger) або командою:
+```bash
+gh api repos/<owner>/<repo>/actions/oidc/customization/sub   # sub_claim_prefix для Subject
+```
 
 ## 3. `vps-infra`
 
@@ -52,7 +90,7 @@ Organization Settings → Access Control → Identities → **Create identity** 
 | `VPS_SSH_USER` | `deploy` |
 | `VPS_SSH_KEY` | вміст `~/.ssh/vps-deploy` (приватний ключ, багаторядковий) |
 | `VPS_SSH_KNOWN_HOSTS` | вивід `ssh-keyscan -t ed25519 <IP>`, перевірений з консоллю DigitalOcean (`ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub`) |
-| `GHCR_READ_TOKEN` | classic PAT лише з `read:packages` (fine-grained ghcr не приймає). Потрібен, бо образи приватних репозиторіїв приватні. |
+| `GHCR_READ_TOKEN` | classic PAT bostud лише з `read:packages` (fine-grained ghcr не приймає). Потрібен, бо образи приватних репозиторіїв приватні. Читає й `ghcr.io/teammochar/eventhub`, якщо bostud має доступ до пакета. |
 
 `/traefik`:
 
