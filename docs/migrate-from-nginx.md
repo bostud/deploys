@@ -57,9 +57,9 @@ docker exec brands-prod-mongodb-1 mongosh brands --quiet --eval \
 2. Actions → **server** → Run workflow.
 3. Перевірка на сервері: eventhub через Traefik (сертифікат поки самопідписаний, тож `-k`):
    ```bash
-   curl -sk -o /dev/null -w '%{http_code}\n' --resolve podiya.space:8443:127.0.0.1 https://podiya.space:8443/
+   curl -sk -o /dev/null -w '%{http_code}\n' --resolve podiya.space:8443:127.0.0.1 https://podiya.space:8443/api/docs
    ```
-   Має бути `200` (або код, який eventhub віддає на `/`). `502`/`504` означає, що Traefik не досягає `host.docker.internal:1338`; тоді перевірити `docker compose -f /opt/traefik/compose.yaml logs traefik`.
+   Має бути `200`. На `/` eventhub і через nginx віддає `404`: кореневої сторінки в нього немає. `502`/`504` означає, що Traefik не досягає `host.docker.internal:1338`; тоді перевірити `docker compose -f /opt/traefik/compose.yaml logs traefik`.
 
 Порти 8000/8443 Docker відкриває назовні в обхід ufw. Це тимчасово, до кроку 4.
 
@@ -114,7 +114,7 @@ docker exec brands-prod-mongodb-1 mongosh brands --quiet --eval \
    curl -sI https://stage.brand-feed.com.ua/ | grep -i x-robots-tag
    curl -s "https://api.telegram.org/bot<TELEGRAM_API_TOKEN>/getWebhookInfo"   # last_error_message порожній
    ```
-   Issuer має бути Let's Encrypt (`R1x`/`E…`), а не `TRAEFIK DEFAULT CERT`.
+   Issuer має бути Let's Encrypt (`R1x`/`E…`), а не `TRAEFIK DEFAULT CERT`. Коди: brands `200`; `podiya.space/` `404` (так і раніше, кореневої сторінки немає); `telegrambot.podiya.space/` `404`/`405` (бот слухає лише свій webhook-шлях). Головне, щоб не було `502`/`504`.
 
 ## 5. Відкат
 
