@@ -52,6 +52,7 @@ flowchart LR
 
 ## Документація
 
+- **[docs/rollout.md](docs/rollout.md): порядок переходу на нову інфраструктуру, чекліст з початку до кінця.**
 - [docs/server-setup.md](docs/server-setup.md): одноразове налаштування сервера.
 - [docs/infisical.md](docs/infisical.md): проєкти, machine identity (OIDC), імпорт `.env`, ротація.
 - [docs/migrate-from-nginx.md](docs/migrate-from-nginx.md): перехід з nginx + certbot на Traefik.
