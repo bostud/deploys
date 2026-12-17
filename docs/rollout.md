@@ -14,7 +14,10 @@
 
 - [ ] `deploys`: `git push origin main && git push -f origin v1`.
 - [ ] Гілки `feature/traefik-deploy` у brands, zapys, newsboard, eventhub: push, PR. **Не мерджити** до кроків 1–4.
-- [ ] `bostud/deploys` → Settings → Actions → General → Access → **«Accessible from repositories owned by the user 'bostud'»**.
+- [ ] Видимість `bostud/deploys`. **zapys і newsboard публічні**, а GitHub не дає публічним репозиторіям викликати workflows приватного репозиторію: деплой упаде ще до старту з помилкою `workflow was not found`. Налаштування Access на це не впливає. Треба вибрати один варіант:
+  - **А (рекомендовано): зробити `bostud/deploys` публічним.** Settings → General → Danger Zone → Change visibility → Public. У репозиторії немає секретів: Identity ID не є секретом, а все інше лежить в Infisical. Чужий workflow, який викличе `bostud/deploys/...@v1`, отримає від Infisical `403`, бо його `repository_owner_id` і subject не bostud (§1.2). Налаштування Access тоді не потрібне.
+  - **Б: зробити zapys і newsboard приватними.** Тоді `bostud/deploys` → Settings → Actions → General → Access → **«Accessible from repositories owned by the user 'bostud'»**. Мінус: хвилини Actions для приватних репозиторіїв рахуються в ліміт безкоштовного плану.
+- [ ] Перевірка видимості: `curl -s -o /dev/null -w '%{http_code}\n' https://api.github.com/repos/bostud/<repo>`. `200` означає публічний, `404` — приватний. Зараз brands і deploys приватні, zapys і newsboard публічні.
 
 ## 1. Infisical
 
@@ -52,6 +55,82 @@ Access Control → Machine Identities → **Create**, org role **No Access**. Au
 - **`job_workflow_ref`**: секрети отримують лише workflows із `bostud/deploys`.
 
 Додати identity з роллю **Viewer** у проєкти `vps-infra`, `brands`, `zapys`, `newsboard`.
+
+Одна identity обслуговує всі репозиторії bostud. Окрема identity для кожного репозиторію не потрібна. Репозиторій отримує доступ до проєкту Infisical через `infisical-project` у своєму workflow.
+
+#### 1.2.1 zapys: що саме перевіряє Infisical
+
+Що відомо про репозиторій (`https://api.github.com/repos/bostud/zapys`):
+
+| | |
+|---|---|
+| Видимість | **публічний**. Спершу треба виконати крок 0, «Видимість `bostud/deploys`» |
+| Repository ID | `1487626443` |
+| Створено | 07.12.2026, тобто після 15.07.2026, тому GitHub видає subject у **незмінному форматі** з id |
+
+**Ланцюжок викликів.** Actions → **deploy-manual** → Run з `develop` або `main`:
+
+1. `guard` дозволяє лише гілки `develop` і `main`.
+2. `ci` запускає тести.
+3. `publish` викликає `bostud/deploys/.../build-push.yml@v1`. Він збирає `zapys-api` і `zapys-web` у `ghcr.io/bostud` через `GITHUB_TOKEN`. **Infisical не потрібен**, бо `infisical-project` не задано.
+4. `deploy` викликає `zapys/.github/workflows/deploy.yml`, а той — `bostud/deploys/.../deploy.yml@v1` з `environment: production`. Тільки цей job отримує OIDC-токен і двічі входить в Infisical:
+   - `vps-infra` / `prod` / `/deploy`: SSH-доступ і `GHCR_READ_TOKEN`;
+   - `zapys` / `prod` / `/`: `.env` застосунку, який стає `/opt/apps/zapys/.env`.
+
+`rollback.yml` іде тим самим шляхом, починаючи з кроку 4.
+
+**OIDC-токен job-а deploy і поля identity `github-actions`, з якими він звіряється:**
+
+| Claim у токені | Значення для zapys | Поле identity | Збіг |
+|---|---|---|---|
+| `sub` | `repo:bostud@25035960/zapys@1487626443:environment:production` | Subject `repo:{bostud,bostud@25035960}/*` | гілка `bostud@25035960`, далі `*` |
+| `aud` | `https://github.com/bostud` | Audiences | так |
+| `repository_owner_id` | `25035960` | Claim `repository_owner_id` | так |
+| `job_workflow_ref` | `bostud/deploys/.github/workflows/deploy.yml@refs/tags/v1` | Claim `job_workflow_ref` = `bostud/deploys/.github/workflows/*` | так |
+
+- `sub` містить `environment:production`, а не гілку, бо job деплою прив'язаний до GitHub Environment.
+- `job_workflow_ref` вказує на reusable workflow, що виконує job. Це `bostud/deploys`, а не `zapys/deploy.yml` і не `deploy-manual.yml`. Незмінний формат з id стосується лише `sub`. `job_workflow_ref` лишається з іменами.
+
+**Налаштування в Infisical для zapys:**
+
+- [ ] Проєкт `zapys` (slug саме `zapys`), середовище `prod`, шлях `/`. Ключі беремо з серверної частини `zapys/.env.example`:
+
+  | Ключ | Значення |
+  |---|---|
+  | `APP_DOMAIN` | домен без схеми, `zapys.<домен>` |
+  | `API_PUBLIC_URL` | `https://<APP_DOMAIN>`, без кінцевого `/` |
+  | `POSTGRES_USER`, `POSTGRES_DB` | `zapys` |
+  | `POSTGRES_PASSWORD`, `REDIS_PASSWORD` | `openssl rand -hex 32` (hex, бо значення потрапляють в URL підключення) |
+  | `API_OIDC_ISSUER_URL` | `https://accounts.google.com` |
+  | `API_OIDC_CLIENT_ID`, `API_OIDC_CLIENT_SECRET` | OAuth client із Google Cloud console (`zapys/docs/deployment.md`, «Вхід через Google») |
+  | `API_LOG_LEVEL` | `info` |
+  | необов'язкові | `API_SESSION_TTL` (типово `720h`), `BACKUP_KEEP` (типово `3`) |
+
+  **Не** задавати:
+  - `API_POSTGRES_URL` і `API_REDIS_URL`: їх збирає `zapys/deploy/compose.yaml` з паролів вище;
+  - `WEB_ENVIRONMENT`: він уже `production` у compose;
+  - `API_OIDC_BACKCHANNEL_URL`, `ZAPYS_NAME`, `PROXY_NETWORK`.
+- [ ] `zapys` → Access Control → Machine Identities → **Add** → `github-actions`, **Viewer**.
+- [ ] `vps-infra` → та сама identity, **Viewer**. Без неї перший вхід у `/deploy` поверне `403`.
+
+**Налаштування в GitHub для zapys** (Settings):
+
+- [ ] Environments → `production` → Deployment branches and tags → **Selected branches**: `develop`, `main`. Це той самий список, що перевіряє `guard`, але тепер його застосовує сам GitHub.
+- [ ] Secrets and variables → Actions: нічого не додавати. Старі `VPS_SSH_*` і змінну `APP_DOMAIN` видалити після першого успішного деплою (крок 10).
+- [ ] Actions → General → Workflow permissions можна лишити **Read**: workflows самі просять `packages: write` і `id-token: write`.
+- Публічний репозиторій: workflows із PR із форків не отримують ні `id-token`, ні секретів, тому токен для Infisical вони не випустять.
+
+**Перевірка:**
+
+1. Actions → deploy-manual → Run з `develop`.
+2. Крок «Server access (Infisical vps-infra:/deploy)» має бути зеленим.
+3. Якщо він повертає `403`, порівняти `sub` з таблицею вище: справжній токен покаже [actions-oidc-debugger](https://github.com/github/actions-oidc-debugger).
+
+newsboard налаштовується так само, з такими відмінностями:
+- id `1492871429`;
+- `sub` = `repo:bostud@25035960/newsboard@1492871429:environment:production`;
+- проєкт Infisical `newsboard`;
+- `build-push` **теж** входить в Infisical (`newsboard:prod`, заради `APP_DOMAIN` у build-arg). Його `sub` = `repo:bostud@25035960/newsboard@1492871429:ref:refs/heads/main`, а `job_workflow_ref` = `bostud/deploys/.github/workflows/build-push.yml@refs/tags/v1`. Обидва проходять ті самі правила.
 
 ### 1.3 Machine identity `github-actions-teammochar` (eventhub)
 

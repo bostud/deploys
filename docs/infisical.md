@@ -48,6 +48,8 @@ Organization → **Access Control → Machine Identities → Create**. Org role:
 
 Проєкти: `vps-infra`, `brands`, `zapys`, `newsboard` → Access Control → Machine Identities → **Add** → `github-actions`, роль **Viewer**.
 
+Розбір на прикладі zapys, з claims токена, ключами проєкту і налаштуваннями GitHub, наведено в [rollout.md](rollout.md) §1.2.1.
+
 ### `github-actions-teammochar` (TeamMochar/eventhub)
 
 eventhub належить організації TeamMochar. Workflows приватного `bostud/deploys` вона викликати не може, тож має власний workflow (`eventhub/.github/workflows/deploy.yml`) і окрему identity:

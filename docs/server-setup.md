@@ -61,7 +61,7 @@ ssh <you>@<vps> 'sudo bash /tmp/bootstrap.sh deploy'
 
 1. Налаштувати Infisical за [infisical.md](infisical.md): проєкт `vps-infra`, machine identity, `/deploy`, `/traefik`.
 2. Вписати Identity ID у `INFISICAL_IDENTITY_ID` у трьох workflow цього репозиторію (`deploy.yml`, `build-push.yml`, `server.yml`), закомітити і поставити тег `v1`.
-3. Репозиторій `bostud/deploys` приватний. Щоб інші репозиторії могли викликати його workflows: **Settings → Actions → General → Access → «Accessible from repositories owned by the user 'bostud'»**.
+3. Доступ до workflows `bostud/deploys`. Публічний репозиторій не може викликати workflows приватного, а zapys і newsboard публічні. Тому або `bostud/deploys` стає публічним (рекомендовано, секретів у ньому немає), або zapys і newsboard стають приватними, і тоді в `bostud/deploys` треба увімкнути **Settings → Actions → General → Access → «Accessible from repositories owned by the user 'bostud'»**. Див. [rollout.md](rollout.md), крок 0.
 4. У `bostud/deploys` створити Environment `production` (Settings → Environments). Його використовує `server.yml`; за бажанням увімкнути Required reviewers.
 
 ## 5. Встановлення Traefik і скриптів
