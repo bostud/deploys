@@ -16,6 +16,15 @@ step "actionlint (.github/workflows, templates/app/deploy.yml)"
 docker run --rm -v "$root:/repo:ro" -w /repo "$ACTIONLINT_IMAGE" -color \
   .github/workflows/*.yml templates/app/deploy.yml || fail "actionlint"
 
+step "secrets come from Secret Manager (v2)"
+if grep -n -i 'infisical' .github/workflows/*.yml templates/app/deploy.yml; then fail "Infisical in workflows"; fi
+for wf in deploy build-push server; do
+  for name in GCP_WORKLOAD_IDENTITY_PROVIDER GCP_PROJECT_ID; do
+    grep -q "^  $name: " ".github/workflows/$wf.yml" || fail "$name missing in $wf.yml"
+  done
+done
+grep -q 'bostud/deploys/.github/workflows/deploy.yml@v2' templates/app/deploy.yml || fail "template must call deploy.yml@v2"
+
 step "shellcheck"
 mapfile -t scripts < <({ find server scripts tests templates -name '*.sh' -type f; find server/bin -type f; } | sort -u)
 docker run --rm -v "$root:/repo:ro" -w /repo "$SHELLCHECK_IMAGE" -x "${scripts[@]}" || fail "shellcheck"

@@ -15,9 +15,8 @@ permissions:
 
 env:
   # See deploy.yml.
-  INFISICAL_IDENTITY_ID: ""
-  INFISICAL_DOMAIN: https://app.infisical.com
-  INFISICAL_INFRA_PROJECT: vps-infra
+  GCP_WORKLOAD_IDENTITY_PROVIDER: ""
+  GCP_PROJECT_ID: ""
 
 jobs:
   install:
@@ -31,53 +30,71 @@ jobs:
       - uses: actions/checkout@v7
 
       - name: Validate settings
-        run: '[ -n "$INFISICAL_IDENTITY_ID" ] || { echo "::error::INFISICAL_IDENTITY_ID is empty (docs/infisical.md)"; exit 1; }'
-
-      - name: Server access (Infisical ${{ env.INFISICAL_INFRA_PROJECT }}:/deploy)
-        uses: Infisical/secrets-action@v1.0.18
-        with:
-          method: oidc
-          identity-id: ${{ env.INFISICAL_IDENTITY_ID }}
-          domain: ${{ env.INFISICAL_DOMAIN }}
-          project-slug: ${{ env.INFISICAL_INFRA_PROJECT }}
-          env-slug: prod
-          secret-path: /deploy
-
-      - name: Traefik settings (Infisical ${{ env.INFISICAL_INFRA_PROJECT }}:/traefik)
-        uses: Infisical/secrets-action@v1.0.18
-        with:
-          method: oidc
-          identity-id: ${{ env.INFISICAL_IDENTITY_ID }}
-          domain: ${{ env.INFISICAL_DOMAIN }}
-          project-slug: ${{ env.INFISICAL_INFRA_PROJECT }}
-          env-slug: prod
-          secret-path: /traefik
-          export-type: file
-          file-output-path: /.traefik.env
-
-      - name: Keep .env outside the workspace
         run: |
-          install -m 600 "$GITHUB_WORKSPACE/.traefik.env" "$RUNNER_TEMP/traefik.env"
-          rm -f "$GITHUB_WORKSPACE/.traefik.env"
-          echo >> "$RUNNER_TEMP/traefik.env"
-          for name in ACME_EMAIL DASHBOARD_AUTH; do
-            grep -q "^$name=" "$RUNNER_TEMP/traefik.env" || { echo "::error::$name is not set in Infisical $INFISICAL_INFRA_PROJECT:/traefik"; exit 1; }
+          for name in GCP_WORKLOAD_IDENTITY_PROVIDER GCP_PROJECT_ID; do
+            [ -n "${!name:-}" ] || { echo "::error::$name is empty (docs/secrets.md)"; exit 1; }
           done
 
-      - name: Configure SSH
+      - name: Google Cloud (Workload Identity Federation)
+        uses: google-github-actions/auth@v3
+        with:
+          workload_identity_provider: ${{ env.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          project_id: ${{ env.GCP_PROJECT_ID }}
+
+      # Same script in deploy.yml; tests/secrets_test.sh runs both copies.
+      - name: Server access (Secret Manager vps-ssh-*, ghcr-read-token)
         run: |
-          install -m 700 -d ~/.ssh
-          printf '%s\n' "$VPS_SSH_KEY" > ~/.ssh/id_deploy
-          chmod 600 ~/.ssh/id_deploy
-          if [ -n "${VPS_SSH_KNOWN_HOSTS:-}" ]; then
-            printf '%s\n' "$VPS_SSH_KNOWN_HOSTS" > ~/.ssh/known_hosts
-          else
-            echo "::warning::VPS_SSH_KNOWN_HOSTS is not set in Infisical: trusting the host key from ssh-keyscan."
-            ssh-keyscan -t ed25519 "$VPS_SSH_HOST" > ~/.ssh/known_hosts 2>/dev/null
-            [ -s ~/.ssh/known_hosts ] || { echo "::error::ssh-keyscan got no key from the server"; exit 1; }
+          # Every secret is read before the first connection, and all unreadable
+          # ones are named at once. Values go to files only, never to the env.
+          dir="$RUNNER_TEMP/server-access"
+          install -m 700 -d "$dir"
+          missing=()
+          for name in vps-ssh-host vps-ssh-user vps-ssh-key vps-ssh-known-hosts ghcr-read-token; do
+            if ! (umask 077; gcloud secrets versions access latest --secret="$name" --project="$GCP_PROJECT_ID" > "$dir/$name") \
+              || [ ! -s "$dir/$name" ]; then
+              missing+=("$name")
+            fi
+          done
+          if [ "${#missing[@]}" -gt 0 ]; then
+            echo "::error::not readable in Secret Manager project $GCP_PROJECT_ID (missing, empty or no access): ${missing[*]} (docs/secrets.md)"
+            exit 1
           fi
-          printf 'Host target\n  HostName %s\n  User %s\n  IdentityFile ~/.ssh/id_deploy\n  StrictHostKeyChecking yes\n' \
-            "$VPS_SSH_HOST" "$VPS_SSH_USER" > ~/.ssh/config
+          while IFS= read -r line || [ -n "$line" ]; do
+            [ -z "$line" ] || echo "::add-mask::$line"
+          done < "$dir/vps-ssh-key"
+          echo "::add-mask::$(< "$dir/ghcr-read-token")"
+
+          host="$(< "$dir/vps-ssh-host")"
+          user="$(< "$dir/vps-ssh-user")"
+          [[ "$host" =~ ^[A-Za-z0-9.:_-]+$ ]] || { echo "::error::vps-ssh-host must be a single host name or IP"; exit 1; }
+          [[ "$user" =~ ^[a-z_][a-z0-9_-]*$ ]] || { echo "::error::vps-ssh-user must be a single user name"; exit 1; }
+
+          install -m 700 -d ~/.ssh
+          install -m 600 "$dir/vps-ssh-key" ~/.ssh/id_deploy
+          [ -z "$(tail -c 1 ~/.ssh/id_deploy)" ] || echo >> ~/.ssh/id_deploy
+          install -m 600 "$dir/vps-ssh-known-hosts" ~/.ssh/known_hosts
+          install -m 600 "$dir/ghcr-read-token" "$RUNNER_TEMP/ghcr-token"
+          printf 'Host target\n  HostName %s\n  User %s\n  IdentityFile ~/.ssh/id_deploy\n  UserKnownHostsFile ~/.ssh/known_hosts\n  StrictHostKeyChecking yes\n' \
+            "$host" "$user" > ~/.ssh/config
+          rm -rf "$dir"
+
+      - name: Traefik settings (Secret Manager traefik-env)
+        run: |
+          file="$RUNNER_TEMP/traefik.env"
+          if ! (umask 077; gcloud secrets versions access latest --secret=traefik-env --project="$GCP_PROJECT_ID" > "$file") \
+            || [ ! -s "$file" ]; then
+            echo "::error::secret traefik-env is not readable in Secret Manager project $GCP_PROJECT_ID (missing, empty or no access; docs/secrets.md)"
+            exit 1
+          fi
+          echo >> "$file"
+          missing=()
+          for name in ACME_EMAIL DASHBOARD_AUTH; do
+            grep -q "^$name=" "$file" || missing+=("$name")
+          done
+          if [ "${#missing[@]}" -gt 0 ]; then
+            echo "::error::not set in secret traefik-env: ${missing[*]}"
+            exit 1
+          fi
 
       - name: Check bootstrap
         run: |
@@ -105,9 +122,9 @@ jobs:
         env:
           OWNER: ${{ github.repository_owner }}
         run: |
-          if [ -z "${GHCR_READ_TOKEN:-}" ]; then echo "GHCR_READ_TOKEN not set: skipping"; exit 0; fi
           # shellcheck disable=SC2029
-          printf '%s' "$GHCR_READ_TOKEN" | ssh target "docker login ghcr.io -u '$OWNER' --password-stdin" >/dev/null
+          ssh target "docker login ghcr.io -u '$OWNER' --password-stdin" < "$RUNNER_TEMP/ghcr-token" >/dev/null
+          rm -f "$RUNNER_TEMP/ghcr-token"
 
       - name: Start traefik
         # Compose recreates the containers only when compose.yaml or .env changed.

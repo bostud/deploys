@@ -1,5 +1,7 @@
 # Розгортання нової інфраструктури: порядок дій
 
+> **`v2`: секрети в Google Secret Manager.** Цей чекліст написано для `deploys@v1` з Infisical. `main` і тег `v2` читають секрети з Secret Manager ([secrets.md](secrets.md)): кроки про Infisical для застосунків на `v2` замінює [secrets.md](secrets.md), для zapys — `zapys/docs/first-deploy.md`. Застосунки на `v1` ідуть за цим документом.
+
 Єдиний чекліст переходу з nginx + certbot на Traefik + Infisical для всіх застосунків VPS. Кроки виконуються по черзі. Подробиці кожного кроку є в документах за посиланнями.
 
 | Що | Де |
@@ -22,7 +24,7 @@
 
 ## 1. Infisical
 
-Подробиці: [infisical.md](infisical.md).
+Подробиці: [infisical.md на `v1`](https://github.com/bostud/deploys/blob/v1/docs/infisical.md).
 
 ### 1.1 Проєкти і секрети
 
@@ -32,7 +34,7 @@ app.infisical.com → New Project. Slug має збігатися з назво�
 |---|---|---|---|
 | `vps-infra` | `prod` | `/deploy` | `VPS_SSH_HOST` (IP), `VPS_SSH_USER` (`deploy`), `VPS_SSH_KEY` (приватний ключ, [server-setup.md](server-setup.md) §1), `VPS_SSH_KNOWN_HOSTS` (`ssh-keyscan -t ed25519 <IP>`), `GHCR_READ_TOKEN` (classic PAT bostud, лише `read:packages`) |
 | `vps-infra` | `prod` | `/traefik` | `ACME_EMAIL`, `DASHBOARD_HOST`, `DASHBOARD_AUTH` (`docker run --rm httpd:2-alpine htpasswd -nbB admin '<пароль>'`), тимчасово `HTTP_PORT=8000`, `HTTPS_PORT=8443` |
-| `brands` | `staging`, `prod` | `/` | імпорт `~/brands-deploy-{stage,prod}/deploy/.env` + `COMPOSE_FILE`, `DATA_VOLUMES`, `DB_SERVICES` ([infisical.md](infisical.md) §4, `brands/deploy/DO-SETUP.md` §3) |
+| `brands` | `staging`, `prod` | `/` | імпорт `~/brands-deploy-{stage,prod}/deploy/.env` + `COMPOSE_FILE`, `DATA_VOLUMES`, `DB_SERVICES` ([infisical.md на `v1`](https://github.com/bostud/deploys/blob/v1/docs/infisical.md) §4, `brands/deploy/DO-SETUP.md` §3) |
 | `zapys` | `prod` | `/` | `APP_DOMAIN` + серверні ключі `zapys/.env.example` (`zapys/docs/deployment.md`) |
 | `newsboard` | `prod` | `/` | `newsboard/deploy/.env.example` |
 | `eventhub` | `prod` | `/` | `eventhub/deploy/.env.example`; поточні значення: `docker exec sporthub_site_app env \| grep -E 'TELEGRAM_API_TOKEN\|POSTGRES_'` |
@@ -60,6 +62,8 @@ Access Control → Machine Identities → **Create**, org role **No Access**. Au
 Одна identity обслуговує всі репозиторії bostud. Окрема identity для кожного репозиторію не потрібна. Репозиторій отримує доступ до проєкту Infisical через `infisical-project` у своєму workflow.
 
 #### 1.2.1 zapys: що саме перевіряє Infisical
+
+> Історичний розділ: zapys перейшов на `deploys@v2` і Secret Manager. Актуальна схема й claims токена: `zapys/docs/first-deploy.md` §4.3–4.5.
 
 Що відомо про репозиторій (`https://api.github.com/repos/bostud/zapys`):
 
@@ -220,12 +224,12 @@ Identity ID не є секретом: його видно на сторінці 
 
 ## 8. zapys
 
-Подробиці: `zapys/docs/first-deploy.md` (покроково: Infisical, VPS, deploys) і `zapys/docs/deployment.md`.
+Подробиці: `zapys/docs/first-deploy.md` (покроково: Google Cloud, Secret Manager, VPS, deploys `v2`) і `zapys/docs/deployment.md`. zapys іде на `deploys@v2`.
 
 zapys можна розгорнути й раніше, до кроків 5–6. Поки 80/443 тримає nginx, він пересилає домен zapys на Traefik через тимчасовий міст (`first-deploy.md` §4). Міст прибирається на кроці 6.
 
 - [ ] Заархівувати OpenSpec-зміну `manual-deploy`, потім `traefik-edge`.
-- [ ] DNS домену, Infisical `zapys:prod` (§1.1), `sudo install -d -o deploy -g deploy /opt/apps/zapys`.
+- [ ] DNS домену, секрет `zapys-env` і IAM (`first-deploy.md` §4), `sudo install -d -o deploy -g deploy /opt/apps/zapys`.
 - [ ] Змерджити в `develop`/`main` → Actions → **deploy-manual**.
 
 ## 9. newsboard
@@ -250,4 +254,4 @@ zapys можна розгорнути й раніше, до кроків 5–6. 
 
 - **Бекапи:** лише перед кожним релізом, 3 останні на застосунок у `/opt/apps/<app>/backups`.
 - **Новий застосунок:** [new-app.md](new-app.md).
-- **Секрет змінився:** змінити в Infisical і передеплоїти. Паролі баз міняються за процедурою з [infisical.md](infisical.md) §6.
+- **Секрет змінився:** змінити в Infisical і передеплоїти. Паролі баз міняються за процедурою з [infisical.md на `v1`](https://github.com/bostud/deploys/blob/v1/docs/infisical.md) §6.

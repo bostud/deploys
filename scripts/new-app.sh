@@ -11,7 +11,7 @@
 #
 # Writes deploy/compose.yaml (+ deploy/pre-deploy.sh) and
 # .github/workflows/deploy.yml from templates/app, then prints what is left
-# to do by hand (Infisical, DNS, server directory).
+# to do by hand (Secret Manager, DNS, server directory).
 set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -73,9 +73,9 @@ cat <<EOF
 
 Left to do (docs/new-app.md):
   1. DNS: an A record of your domain pointing at the VPS.
-  2. Infisical: project "$app", environment "prod", with APP_DOMAIN$([ -z "$postgres" ] || echo ", POSTGRES_USER,
+  2. Secret Manager: secret "$app-env" with KEY='value' lines: APP_DOMAIN$([ -z "$postgres" ] || echo ", POSTGRES_USER,
      POSTGRES_PASSWORD, POSTGRES_DB, DATA_VOLUMES=$app-postgres-data, DB_SERVICES=postgres")
-     and the app's settings; give the "github-actions" identity the Viewer role.
+     and the app's settings; grant it to the repository's production environment (docs/secrets.md).
   3. Server: sudo install -d -o deploy -g deploy /opt/apps/$app
   4. Commit, push to main, then Actions → deploy → Run workflow.
 EOF

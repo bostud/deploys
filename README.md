@@ -4,12 +4,12 @@
 
 - **Traefik v3** на 80/443 сам знаходить контейнери за Docker labels і отримує сертифікати Let's Encrypt (HTTP-01). Окремий server-блок nginx чи certbot для кожного сайту більше не потрібен.
 - **Reusable GitHub Actions workflows** `build-push.yml` і `deploy.yml`, спільні для всіх проєктів.
-- **Infisical Cloud** зберігає доступ до сервера та `.env` кожного застосунку. GitHub Actions автентифікується в ньому через OIDC, тому в репозиторіях проєктів немає жодних секретів.
+- **Google Secret Manager** зберігає доступ до сервера, налаштування Traefik і `.env` кожного застосунку. GitHub Actions отримує доступ через Workload Identity Federation (OIDC, без ключів), тому в репозиторіях проєктів немає жодних секретів.
 - **`deploy-app`** на сервері: бекап БД, міграції, запуск релізу. Дані переживають кожен реліз.
 
 ```mermaid
 flowchart LR
-    GH[GitHub Actions<br>build-push.yml → deploy.yml] -->|OIDC| INF[(Infisical<br>vps-infra, проєкти)]
+    GH[GitHub Actions<br>build-push.yml → deploy.yml] -->|OIDC → WIF| SM[(Google Secret Manager<br>vps-ssh-*, traefik-env, &lt;app&gt;-env)]
     GH -->|push образів| GHCR[(ghcr.io)]
     GH -->|ssh: deploy-app| VPS
     subgraph VPS
@@ -27,7 +27,7 @@ flowchart LR
 | `server/traefik/` | `/opt/traefik/` | стек Traefik + docker-socket-proxy, спільні middlewares, маршрути eventhub |
 | `server/bin/` | `/opt/deploys/bin/` | `deploy-app`, `backup-postgres`, `backup-mongo` |
 | `server/bootstrap.sh` | | одноразова підготовка сервера (sudo) |
-| | `/opt/apps/<app>/` | compose-файли, `.env` (з Infisical), `.deploy.env`, `backups/` |
+| | `/opt/apps/<app>/` | compose-файли, `.env` (із секрету `<app>-env`), `.deploy.env`, `backups/` |
 | `.github/workflows/build-push.yml` | | reusable: збірка образів у `ghcr.io/<owner>` |
 | `.github/workflows/deploy.yml` | | reusable: реліз застосунку на VPS |
 | `.github/workflows/server.yml` | | встановлення `server/` на VPS (push у `server/**` або вручну) |
@@ -54,7 +54,7 @@ flowchart LR
 
 - **[docs/rollout.md](docs/rollout.md): порядок переходу на нову інфраструктуру, чекліст з початку до кінця.**
 - [docs/server-setup.md](docs/server-setup.md): одноразове налаштування сервера.
-- [docs/infisical.md](docs/infisical.md): проєкти, machine identity (OIDC), імпорт `.env`, ротація.
+- [docs/secrets.md](docs/secrets.md): секрети в Google Secret Manager, Workload Identity Federation, IAM, ротація; `v1` (Infisical).
 - [docs/migrate-from-nginx.md](docs/migrate-from-nginx.md): перехід з nginx + certbot на Traefik.
 - [docs/new-app.md](docs/new-app.md): швидкий деплой нового застосунку.
 
@@ -65,8 +65,8 @@ make lint   # actionlint, shellcheck, compose config стеку й шаблон�
 make test   # deploy-app проти імітації сервера (збереження даних, бекапи, відкат) і стек Traefik на запасних портах
 ```
 
-Після змін у `.github/workflows/` або `server/bin/` треба перемістити тег `v1`, на який посилаються проєкти:
+Проєкти посилаються на тег `v2` (Secret Manager). Сумісні зміни в `.github/workflows/` або `server/bin/` виходять переміщенням тегу:
 ```bash
-git tag -f v1 && git push -f origin v1
+git tag -f v2 && git push -f origin v2
 ```
-Несумісні зміни inputs виходять як `v2`.
+Несумісні зміни inputs виходять як `v3`. Тег `v1` (Infisical) заморожено для застосунків, які ще не перейшли ([docs/secrets.md](docs/secrets.md) §6).

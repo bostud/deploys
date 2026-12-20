@@ -1,19 +1,19 @@
 # Reusable: releases already published images of one app to the VPS.
 #
 #   deploy:
-#     uses: bostud/deploys/.github/workflows/deploy.yml@v1
+#     uses: bostud/deploys/.github/workflows/deploy.yml@v2
 #     permissions: { contents: read, id-token: write }
 #     with:
 #       app: myapp                          # /opt/apps/myapp on the server
 #       image-registry: ${{ needs.build.outputs.registry }}
 #       image-tag: ${{ github.sha }}
-#       infisical-project: myapp
+#       env-secret: myapp-env
 #       health-url: https://${APP_DOMAIN}/healthz
 #
-# Server access (vps-infra:/deploy) and the app's .env (<project>:<env>) come
-# from Infisical through OIDC: the caller repository needs no secrets
-# (docs/infisical.md). On the server it runs /opt/deploys/bin/deploy-app, or
-# the caller's own `remote-script <registry> <tag>`.
+# Server access (vps-ssh-*, ghcr-read-token) and the app's .env (env-secret)
+# come from Google Secret Manager through Workload Identity Federation: the
+# caller repository needs no secrets (docs/secrets.md). On the server it runs
+# /opt/deploys/bin/deploy-app, or the caller's own `remote-script <registry> <tag>`.
 name: deploy
 
 on:
@@ -24,7 +24,7 @@ on:
         required: true
         type: string
       environment:
-        description: GitHub Environment recording the deployment (approvals, history)
+        description: GitHub Environment recording the deployment (approvals, history); part of the token subject the env-secret is granted to
         required: false
         type: string
         default: production
@@ -46,20 +46,10 @@ on:
         required: false
         type: string
         default: ""
-      infisical-project:
-        description: Infisical project slug holding the app's .env
+      env-secret:
+        description: Secret Manager secret holding the app's .env as KEY='value' lines (latest version)
         required: true
         type: string
-      infisical-env:
-        description: Infisical environment slug
-        required: false
-        type: string
-        default: prod
-      infisical-path:
-        description: Infisical secret path
-        required: false
-        type: string
-        default: /
       health-url:
         description: URL polled for HTTP 200 after the release; ${VAR} is filled from the app's .env
         required: false
@@ -71,11 +61,11 @@ on:
         value: ${{ jobs.deploy.outputs.origin }}
 
 env:
-  # Machine identity "github-actions" (docs/infisical.md). Not a secret: it
-  # only works for OIDC tokens of bostud's workflows.
-  INFISICAL_IDENTITY_ID: ""
-  INFISICAL_DOMAIN: https://app.infisical.com
-  INFISICAL_INFRA_PROJECT: vps-infra
+  # Workload Identity Federation provider and the project holding the secrets
+  # (docs/secrets.md). Not secrets: they only work for OIDC tokens of bostud's
+  # workflows.
+  GCP_WORKLOAD_IDENTITY_PROVIDER: ""
+  GCP_PROJECT_ID: ""
 
 jobs:
   deploy:
@@ -96,12 +86,16 @@ jobs:
       IMAGE_TAG: ${{ inputs.image-tag }}
       FILES: ${{ inputs.files }}
       REMOTE_SCRIPT: ${{ inputs.remote-script }}
+      ENV_SECRET: ${{ inputs.env-secret }}
     steps:
       - uses: actions/checkout@v7
 
       - name: Validate inputs
         run: |
-          [ -n "$INFISICAL_IDENTITY_ID" ] || { echo "::error::INFISICAL_IDENTITY_ID is empty in bostud/deploys workflows (docs/infisical.md)"; exit 1; }
+          for name in GCP_WORKLOAD_IDENTITY_PROVIDER GCP_PROJECT_ID; do
+            [ -n "${!name:-}" ] || { echo "::error::$name is empty in bostud/deploys workflows (docs/secrets.md)"; exit 1; }
+          done
+          [[ "$ENV_SECRET" =~ ^[A-Za-z0-9_-]{1,255}$ ]] || { echo "::error::invalid env-secret: $ENV_SECRET"; exit 1; }
           [[ "$APP" =~ ^[a-z0-9][a-z0-9-]*$ ]] || { echo "::error::invalid app: $APP"; exit 1; }
           [[ "$IMAGE_REGISTRY" =~ ^ghcr\.io/[a-z0-9._-]+$ ]] || { echo "::error::invalid image-registry: $IMAGE_REGISTRY"; exit 1; }
           [[ "$IMAGE_TAG" =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$ ]] || { echo "::error::invalid image-tag: $IMAGE_TAG"; exit 1; }
@@ -110,44 +104,61 @@ jobs:
             [ -f "$f" ] || { echo "::error::$f is not in the repository"; exit 1; }
           done
 
-      - name: Server access (Infisical ${{ env.INFISICAL_INFRA_PROJECT }}:/deploy)
-        uses: Infisical/secrets-action@v1.0.18
+      - name: Google Cloud (Workload Identity Federation)
+        uses: google-github-actions/auth@v3
         with:
-          method: oidc
-          identity-id: ${{ env.INFISICAL_IDENTITY_ID }}
-          domain: ${{ env.INFISICAL_DOMAIN }}
-          project-slug: ${{ env.INFISICAL_INFRA_PROJECT }}
-          env-slug: prod
-          secret-path: /deploy
+          workload_identity_provider: ${{ env.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          project_id: ${{ env.GCP_PROJECT_ID }}
 
-      - name: Check server access settings
+      # Same script in server.yml; tests/secrets_test.sh runs both copies.
+      - name: Server access (Secret Manager vps-ssh-*, ghcr-read-token)
         run: |
+          # Every secret is read before the first connection, and all unreadable
+          # ones are named at once. Values go to files only, never to the env.
+          dir="$RUNNER_TEMP/server-access"
+          install -m 700 -d "$dir"
           missing=()
-          for name in VPS_SSH_HOST VPS_SSH_USER VPS_SSH_KEY; do
-            [ -n "${!name:-}" ] || missing+=("$name")
+          for name in vps-ssh-host vps-ssh-user vps-ssh-key vps-ssh-known-hosts ghcr-read-token; do
+            if ! (umask 077; gcloud secrets versions access latest --secret="$name" --project="$GCP_PROJECT_ID" > "$dir/$name") \
+              || [ ! -s "$dir/$name" ]; then
+              missing+=("$name")
+            fi
           done
           if [ "${#missing[@]}" -gt 0 ]; then
-            echo "::error::not set in Infisical $INFISICAL_INFRA_PROJECT:/deploy: ${missing[*]} (docs/infisical.md)"
+            echo "::error::not readable in Secret Manager project $GCP_PROJECT_ID (missing, empty or no access): ${missing[*]} (docs/secrets.md)"
             exit 1
           fi
+          while IFS= read -r line || [ -n "$line" ]; do
+            [ -z "$line" ] || echo "::add-mask::$line"
+          done < "$dir/vps-ssh-key"
+          echo "::add-mask::$(< "$dir/ghcr-read-token")"
 
-      - name: App settings (Infisical ${{ inputs.infisical-project }}:${{ inputs.infisical-env }})
-        uses: Infisical/secrets-action@v1.0.18
-        with:
-          method: oidc
-          identity-id: ${{ env.INFISICAL_IDENTITY_ID }}
-          domain: ${{ env.INFISICAL_DOMAIN }}
-          project-slug: ${{ inputs.infisical-project }}
-          env-slug: ${{ inputs.infisical-env }}
-          secret-path: ${{ inputs.infisical-path }}
-          export-type: file
-          file-output-path: /.deploy-app.env
+          host="$(< "$dir/vps-ssh-host")"
+          user="$(< "$dir/vps-ssh-user")"
+          [[ "$host" =~ ^[A-Za-z0-9.:_-]+$ ]] || { echo "::error::vps-ssh-host must be a single host name or IP"; exit 1; }
+          [[ "$user" =~ ^[a-z_][a-z0-9_-]*$ ]] || { echo "::error::vps-ssh-user must be a single user name"; exit 1; }
 
-      - name: Keep .env outside the workspace
+          install -m 700 -d ~/.ssh
+          install -m 600 "$dir/vps-ssh-key" ~/.ssh/id_deploy
+          [ -z "$(tail -c 1 ~/.ssh/id_deploy)" ] || echo >> ~/.ssh/id_deploy
+          install -m 600 "$dir/vps-ssh-known-hosts" ~/.ssh/known_hosts
+          install -m 600 "$dir/ghcr-read-token" "$RUNNER_TEMP/ghcr-token"
+          printf 'Host target\n  HostName %s\n  User %s\n  IdentityFile ~/.ssh/id_deploy\n  UserKnownHostsFile ~/.ssh/known_hosts\n  StrictHostKeyChecking yes\n' \
+            "$host" "$user" > ~/.ssh/config
+          rm -rf "$dir"
+
+      - name: App settings (Secret Manager ${{ inputs.env-secret }})
         run: |
-          install -m 600 "$GITHUB_WORKSPACE/.deploy-app.env" "$RUNNER_TEMP/app.env"
-          rm -f "$GITHUB_WORKSPACE/.deploy-app.env"
-          echo >> "$RUNNER_TEMP/app.env"
+          file="$RUNNER_TEMP/app.env"
+          if ! (umask 077; gcloud secrets versions access latest --secret="$ENV_SECRET" --project="$GCP_PROJECT_ID" > "$file") \
+            || [ ! -s "$file" ]; then
+            echo "::error::secret $ENV_SECRET is not readable in Secret Manager project $GCP_PROJECT_ID (missing, empty, or not granted to this repository and environment; docs/secrets.md)"
+            exit 1
+          fi
+          echo >> "$file"
+          # Read as shell below (health URL), so it must be KEY='value' lines.
+          # bash's own message could quote a value, so it is not shown.
+          bash -n "$file" 2>/dev/null || { echo "::error::secret $ENV_SECRET is not valid KEY='value' lines (docs/secrets.md)"; exit 1; }
 
       - name: Health URL
         id: health
@@ -155,27 +166,11 @@ jobs:
           HEALTH_URL: ${{ inputs.health-url }}
         run: |
           [ -n "$HEALTH_URL" ] || exit 0
-          # Infisical writes KEY='value' lines, so the file is valid shell.
           # shellcheck disable=SC1091
-          url="$(set -a; . "$RUNNER_TEMP/app.env"; envsubst <<< "$HEALTH_URL")"
+          url="$(set -a; . "$RUNNER_TEMP/app.env" 2>/dev/null; envsubst <<< "$HEALTH_URL")"
           [[ "$url" =~ ^https?://[^/]+ ]] || { echo "::error::health-url '$HEALTH_URL' gave '$url'"; exit 1; }
           echo "url=$url" >> "$GITHUB_OUTPUT"
           echo "origin=${BASH_REMATCH[0]}" >> "$GITHUB_OUTPUT"
-
-      - name: Configure SSH
-        run: |
-          install -m 700 -d ~/.ssh
-          printf '%s\n' "$VPS_SSH_KEY" > ~/.ssh/id_deploy
-          chmod 600 ~/.ssh/id_deploy
-          if [ -n "${VPS_SSH_KNOWN_HOSTS:-}" ]; then
-            printf '%s\n' "$VPS_SSH_KNOWN_HOSTS" > ~/.ssh/known_hosts
-          else
-            echo "::warning::VPS_SSH_KNOWN_HOSTS is not set in Infisical: trusting the host key from ssh-keyscan."
-            ssh-keyscan -t ed25519 "$VPS_SSH_HOST" > ~/.ssh/known_hosts 2>/dev/null
-            [ -s ~/.ssh/known_hosts ] || { echo "::error::ssh-keyscan got no key from the server"; exit 1; }
-          fi
-          printf 'Host target\n  HostName %s\n  User %s\n  IdentityFile ~/.ssh/id_deploy\n  StrictHostKeyChecking yes\n' \
-            "$VPS_SSH_HOST" "$VPS_SSH_USER" > ~/.ssh/config
 
       - name: Upload files and .env
         run: |
@@ -193,9 +188,9 @@ jobs:
         env:
           OWNER: ${{ github.repository_owner }}
         run: |
-          if [ -z "${GHCR_READ_TOKEN:-}" ]; then echo "GHCR_READ_TOKEN not set: assuming public images or an existing login"; exit 0; fi
           # shellcheck disable=SC2029
-          printf '%s' "$GHCR_READ_TOKEN" | ssh target "docker login ghcr.io -u '$OWNER' --password-stdin" >/dev/null
+          ssh target "docker login ghcr.io -u '$OWNER' --password-stdin" < "$RUNNER_TEMP/ghcr-token" >/dev/null
+          rm -f "$RUNNER_TEMP/ghcr-token"
 
       - name: Release
         # A failed backup or migration stops here: the previous release keeps running.

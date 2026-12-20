@@ -12,7 +12,7 @@
 
 Простій під час перемикання становить близько хвилини (крок 4). Бази даних не зачіпаються: змінюється лише edge, а дані brands лишаються в тих самих томах.
 
-**Передумови:** виконано кроки 1–4 з [server-setup.md](server-setup.md) (bootstrap, Infisical, Identity ID у workflows, доступ до `deploys`).
+**Передумови:** виконано кроки 1–4 з [server-setup.md](server-setup.md) (bootstrap, Secret Manager, `GCP_*` у workflows, доступ до `deploys`).
 
 ## 1. Інвентаризація і бекапи
 
@@ -53,7 +53,7 @@ docker exec brands-prod-mongodb-1 mongosh brands --quiet --eval \
 
 ## 2. Traefik на тимчасових портах
 
-1. В Infisical `vps-infra:/traefik` додати `HTTP_PORT=8000`, `HTTPS_PORT=8443`.
+1. У секрет `traefik-env` додати `HTTP_PORT='8000'`, `HTTPS_PORT='8443'` (нова версія, [secrets.md](secrets.md) §4).
 2. Actions → **server** → Run workflow.
 3. Перевірка на сервері: eventhub через Traefik (сертифікат поки самопідписаний, тож `-k`):
    ```bash
@@ -65,7 +65,7 @@ docker exec brands-prod-mongodb-1 mongosh brands --quiet --eval \
 
 ## 3. brands на нову схему (nginx ще працює)
 
-1. Заповнити Infisical `brands` (`staging`, `prod`) за [infisical.md](infisical.md) §4.
+1. Заповнити Infisical `brands` (`staging`, `prod`) за [infisical.md на `v1`](https://github.com/bostud/deploys/blob/v1/docs/infisical.md) §4 (brands ще на `deploys@v1`; перехід на `v2` — [secrets.md](secrets.md) §6).
 2. Каталоги:
    ```bash
    sudo install -d -o deploy -g deploy /opt/apps/brands-stage /opt/apps/brands-prod
@@ -92,7 +92,7 @@ docker exec brands-prod-mongodb-1 mongosh brands --quiet --eval \
 
 ## 4. Перемикання (≈1 хв простою)
 
-1. В Infisical `vps-infra:/traefik` видалити `HTTP_PORT` і `HTTPS_PORT`. Наступний запуск `server` уже не поверне тимчасові порти.
+1. У секреті `traefik-env` видалити `HTTP_PORT` і `HTTPS_PORT` (нова версія). Наступний запуск `server` уже не поверне тимчасові порти.
 2. На сервері одним блоком:
    ```bash
    sudo sed -i '/^HTTP_PORT=/d; /^HTTPS_PORT=/d' /opt/traefik/.env
@@ -146,4 +146,4 @@ sudo rm -f /etc/systemd/system/brands-backup@.* && sudo systemctl daemon-reload
 
 ## 8. zapys і newsboard
 
-Обидва застосунки нові. Після кроку 4 для кожного: DNS → Infisical-проєкт → `sudo install -d -o deploy -g deploy /opt/apps/<app>` → Actions → deploy. Деталі в `docs/deployment.md` кожного репозиторію.
+Обидва застосунки нові. Після кроку 4 для кожного: DNS → секрет `<app>-env` і IAM ([secrets.md](secrets.md)) → `sudo install -d -o deploy -g deploy /opt/apps/<app>` → Actions → deploy. Деталі в `docs/deployment.md` кожного репозиторію.

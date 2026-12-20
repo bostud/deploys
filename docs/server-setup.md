@@ -1,6 +1,6 @@
 # Одноразове налаштування сервера
 
-Інструкція для VPS під нову інфраструктуру: Traefik на 80/443, застосунки в `/opt/apps/<app>`, секрети в Infisical. На сервері, де вже працює nginx, після цього документа переходьте до [migrate-from-nginx.md](migrate-from-nginx.md).
+Інструкція для VPS під нову інфраструктуру: Traefik на 80/443, застосунки в `/opt/apps/<app>`, секрети в Google Secret Manager. На сервері, де вже працює nginx, після цього документа переходьте до [migrate-from-nginx.md](migrate-from-nginx.md).
 
 ## 1. Docker і користувач `deploy`
 
@@ -16,7 +16,7 @@ sudo usermod -aG docker deploy
 sudo install -d -m 700 -o deploy -g deploy /home/deploy/.ssh
 ```
 
-Ключ для CI генерується на своїй машині і не потрапляє в GitHub. Приватна частина зберігається лише в Infisical ([infisical.md](infisical.md), `VPS_SSH_KEY`):
+Ключ для CI генерується на своїй машині і не потрапляє в GitHub. Приватна частина зберігається лише в Secret Manager ([secrets.md](secrets.md), `vps-ssh-key`):
 
 ```bash
 ssh-keygen -t ed25519 -f ~/.ssh/vps-deploy -N "" -C "github-actions deploy"
@@ -57,10 +57,10 @@ ssh <you>@<vps> 'sudo bash /tmp/bootstrap.sh deploy'
 - `/opt/traefik`, `/opt/traefik/acme/acme.json` (600), `/opt/deploys/bin`, `/opt/apps` з власником `deploy`;
 - Docker-мережу `proxy`.
 
-## 4. Infisical і GitHub
+## 4. Secret Manager і GitHub
 
-1. Налаштувати Infisical за [infisical.md](infisical.md): проєкт `vps-infra`, machine identity, `/deploy`, `/traefik`.
-2. Вписати Identity ID у `INFISICAL_IDENTITY_ID` у трьох workflow цього репозиторію (`deploy.yml`, `build-push.yml`, `server.yml`), закомітити і поставити тег `v1`.
+1. Налаштувати Google Cloud за [secrets.md](secrets.md): Workload Identity Federation, секрети `vps-ssh-*`, `ghcr-read-token`, `traefik-env` і IAM на них.
+2. Вписати `GCP_WORKLOAD_IDENTITY_PROVIDER` і `GCP_PROJECT_ID` у три workflow цього репозиторію (`deploy.yml`, `build-push.yml`, `server.yml`, [secrets.md](secrets.md) §3), закомітити і поставити тег `v2`.
 3. `bostud/deploys` публічний (Settings → General → Change visibility), бо його workflows викликають публічні zapys і newsboard. Секретів у ньому немає, Access налаштовувати не треба. Див. [rollout.md](rollout.md), крок 0.
 4. У `bostud/deploys` створити Environment `production` (Settings → Environments). Його використовує `server.yml`; за бажанням увімкнути Required reviewers.
 
@@ -68,11 +68,11 @@ ssh <you>@<vps> 'sudo bash /tmp/bootstrap.sh deploy'
 
 Actions → **server** → Run workflow (далі запускається сам при змінах у `server/`). Workflow:
 - копіює `server/bin/*` у `/opt/deploys/bin/`, а `server/traefik/` у `/opt/traefik/`;
-- рендерить `/opt/traefik/.env` з Infisical `vps-infra:/traefik`;
-- логінить Docker у ghcr.io (`GHCR_READ_TOKEN`);
+- рендерить `/opt/traefik/.env` із секрету `traefik-env`;
+- логінить Docker у ghcr.io (`ghcr-read-token`);
 - виконує `docker compose up -d --wait`.
 
-Поки nginx займає 80/443, у `vps-infra:/traefik` мають бути `HTTP_PORT=8000` і `HTTPS_PORT=8443`, інакше Traefik не стартує ([migrate-from-nginx.md](migrate-from-nginx.md)).
+Поки nginx займає 80/443, у `traefik-env` мають бути `HTTP_PORT='8000'` і `HTTPS_PORT='8443'`, інакше Traefik не стартує ([migrate-from-nginx.md](migrate-from-nginx.md)).
 
 Перевірка на сервері:
 

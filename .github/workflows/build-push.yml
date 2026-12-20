@@ -1,8 +1,8 @@
 # Reusable: builds an app's images and pushes them to ghcr.io/<owner>.
 #
 #   build:
-#     uses: bostud/deploys/.github/workflows/build-push.yml@v1
-#     permissions: { contents: read, packages: write }   # + id-token: write with infisical-project
+#     uses: bostud/deploys/.github/workflows/build-push.yml@v2
+#     permissions: { contents: read, packages: write }   # + id-token: write with env-secret
 #     with:
 #       images: |
 #         [{"name": "myapp-api", "context": "apps/api"},
@@ -10,7 +10,7 @@
 #           "build-args": "PUBLIC_URL=https://${APP_DOMAIN}"}]
 #       tags: ${{ github.sha }}
 #       skip-if-exists: true
-#       infisical-project: myapp       # only if build-args use ${VAR} from the app's .env
+#       env-secret: myapp-env          # only if build-args use ${VAR} from the app's .env
 #
 # Images are ghcr.io/<owner>/<name>:<tag> for every line of `tags`.
 name: build-push
@@ -31,16 +31,11 @@ on:
         required: false
         type: boolean
         default: false
-      infisical-project:
-        description: Infisical project slug whose secrets fill ${VAR} in build-args (optional)
+      env-secret:
+        description: Secret Manager secret (KEY='value' lines) whose values fill ${VAR} in build-args (optional; the caller then grants id-token write)
         required: false
         type: string
         default: ""
-      infisical-env:
-        description: Infisical environment slug
-        required: false
-        type: string
-        default: prod
     outputs:
       registry:
         description: ghcr.io/<owner>, lowercase
@@ -48,8 +43,8 @@ on:
 
 env:
   # See deploy.yml.
-  INFISICAL_IDENTITY_ID: ""
-  INFISICAL_DOMAIN: https://app.infisical.com
+  GCP_WORKLOAD_IDENTITY_PROVIDER: ""
+  GCP_PROJECT_ID: ""
 
 jobs:
   build:
@@ -105,17 +100,29 @@ jobs:
             echo "found=false" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: App settings for build-args (Infisical ${{ inputs.infisical-project }}:${{ inputs.infisical-env }})
-        if: steps.existing.outputs.found != 'true' && inputs.infisical-project != ''
-        uses: Infisical/secrets-action@v1.0.18
+      - name: Google Cloud (Workload Identity Federation)
+        if: steps.existing.outputs.found != 'true' && inputs.env-secret != ''
+        uses: google-github-actions/auth@v3
         with:
-          method: oidc
-          identity-id: ${{ env.INFISICAL_IDENTITY_ID }}
-          domain: ${{ env.INFISICAL_DOMAIN }}
-          project-slug: ${{ inputs.infisical-project }}
-          env-slug: ${{ inputs.infisical-env }}
-          export-type: file
-          file-output-path: /.build-app.env
+          workload_identity_provider: ${{ env.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          project_id: ${{ env.GCP_PROJECT_ID }}
+
+      - name: App settings for build-args (Secret Manager ${{ inputs.env-secret }})
+        if: steps.existing.outputs.found != 'true' && inputs.env-secret != ''
+        env:
+          ENV_SECRET: ${{ inputs.env-secret }}
+        run: |
+          for name in GCP_WORKLOAD_IDENTITY_PROVIDER GCP_PROJECT_ID; do
+            [ -n "${!name:-}" ] || { echo "::error::$name is empty in bostud/deploys workflows (docs/secrets.md)"; exit 1; }
+          done
+          file="$RUNNER_TEMP/build.env"
+          if ! (umask 077; gcloud secrets versions access latest --secret="$ENV_SECRET" --project="$GCP_PROJECT_ID" > "$file") \
+            || [ ! -s "$file" ]; then
+            echo "::error::secret $ENV_SECRET is not readable in Secret Manager project $GCP_PROJECT_ID (missing, empty or no access; docs/secrets.md)"
+            exit 1
+          fi
+          echo >> "$file"
+          bash -n "$file" 2>/dev/null || { echo "::error::secret $ENV_SECRET is not valid KEY='value' lines (docs/secrets.md)"; exit 1; }
 
       - name: Build args
         id: args
@@ -123,15 +130,11 @@ jobs:
         env:
           BUILD_ARGS: ${{ matrix['build-args'] }}
         run: |
+          # Written by the previous step only with env-secret; KEY='value' lines are valid shell.
           envfile="$RUNNER_TEMP/build.env"
-          : > "$envfile"
-          if [ -f "$GITHUB_WORKSPACE/.build-app.env" ]; then
-            install -m 600 "$GITHUB_WORKSPACE/.build-app.env" "$envfile"
-            rm -f "$GITHUB_WORKSPACE/.build-app.env"
-          fi
-          # Infisical writes KEY='value' lines, so the file is valid shell.
+          [ -f "$envfile" ] || : > "$envfile"
           # shellcheck disable=SC1090
-          args="$(set -a; . "$envfile"; envsubst <<< "$BUILD_ARGS")"
+          args="$(set -a; . "$envfile" 2>/dev/null; envsubst <<< "$BUILD_ARGS")"
           { echo "args<<EOF"; echo "$args"; echo "EOF"; } >> "$GITHUB_OUTPUT"
 
       - if: steps.existing.outputs.found != 'true'
