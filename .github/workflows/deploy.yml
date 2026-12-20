@@ -64,8 +64,8 @@ env:
   # Workload Identity Federation provider and the project holding the secrets
   # (docs/secrets.md). Not secrets: they only work for OIDC tokens of bostud's
   # workflows.
-  GCP_WORKLOAD_IDENTITY_PROVIDER: ""
-  GCP_PROJECT_ID: ""
+  GCP_WORKLOAD_IDENTITY_PROVIDER: "projects/960861838363/locations/global/workloadIdentityPools/github/providers/github-actions"
+  GCP_PROJECT_ID: "vps-deploy-do"
 
 jobs:
   deploy:
