@@ -2,7 +2,8 @@
 # .github/workflows/server.yml (docs/server-setup.md).
 # .env (rendered from Infisical vps-infra:/traefik) sets ACME_EMAIL and the
 # dashboard; HTTP_PORT/HTTPS_PORT move the listeners off 80/443 while host
-# nginx still owns them (docs/migrate-from-nginx.md).
+# nginx still owns them, and TRUSTED_PROXY_IPS lets it pass on the visitor's
+# address (docs/migrate-from-nginx.md).
 # Static configuration lives in `command` rather than traefik.yml: compose can
 # interpolate .env into flags, while Traefik cannot read env vars inside a file.
 # TRAEFIK_NAME, PROXY_NETWORK, ACME_CA_SERVER are overridden only by tests.
@@ -44,6 +45,9 @@ services:
       - --entryPoints.web.http.redirections.entryPoint.scheme=https
       - --entryPoints.web.http.redirections.entryPoint.permanent=true
       - --entryPoints.websecure.address=:443
+      # Whose X-Forwarded-* and X-Real-Ip are kept; anyone else's are replaced
+      # with the address of the connection. Apps limit requests by X-Real-Ip.
+      - --entryPoints.websecure.forwardedHeaders.trustedIPs=${TRUSTED_PROXY_IPS:-127.0.0.1/32}
       # Every router on websecure gets a certificate for the hosts in its rule
       # and the shared middlewares, so app labels only need `tls=true`.
       - --entryPoints.websecure.http.tls.certResolver=le

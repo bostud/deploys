@@ -17,7 +17,7 @@ Secret Manager не має папок: кожен секрет окремий, �
 | `vps-ssh-key` | `scope=vps-infra` | `deploy`, `server` | приватний ключ CI разом із рядками `-----BEGIN/END-----` |
 | `vps-ssh-known-hosts` | `scope=vps-infra` | `deploy`, `server` | `ssh-keyscan -t ed25519 <IP>`, звірений з консоллю провайдера (`ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub`) |
 | `ghcr-read-token` | `scope=vps-infra` | `deploy`, `server` | classic PAT лише з `read:packages` (fine-grained ghcr не приймає) |
-| `traefik-env` | `scope=vps-infra` | `server` | `.env` Traefik: `ACME_EMAIL`, `DASHBOARD_AUTH` (обов'язкові), `DASHBOARD_HOST`, тимчасово `HTTP_PORT`, `HTTPS_PORT` |
+| `traefik-env` | `scope=vps-infra` | `server` | `.env` Traefik: `ACME_EMAIL`, `DASHBOARD_AUTH` (обов'язкові), `DASHBOARD_HOST`, тимчасово `HTTP_PORT`, `HTTPS_PORT`, `TRUSTED_PROXY_IPS` |
 | `<app>-env` | `app=<app>` | `deploy` (input `env-secret`), `build-push` (якщо заданий) | `.env` застосунку |
 
 **Усі п'ять секретів доступу до сервера обов'язкові.** Secret Manager відповідає однаково (`PERMISSION_DENIED … or it may not exist`) і на відсутній, і на заборонений секрет, тож workflow не вгадує: він називає всі непрочитані секрети й зупиняється до першого SSH. Довіри до ключа сервера з `ssh-keyscan` у `v2` немає.

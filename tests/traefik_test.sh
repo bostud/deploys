@@ -105,5 +105,19 @@ echo "== dashboard behind basic auth"
 assert_eq "$(https traefik.test -o /dev/null -w '%{http_code}' "https://traefik.test:$HTTPS/dashboard/")" "401" "dashboard without auth"
 assert_eq "$(https traefik.test -o /dev/null -w '%{http_code}' -u admin:secret "https://traefik.test:$HTTPS/dashboard/")" "200" "dashboard with auth"
 
+# Requests from this machine reach Traefik from the gateway of the network, as
+# host nginx's do on the server.
+echo "== the visitor's address (X-Real-Ip): claimed by a visitor, passed on by a trusted proxy"
+gateway="$(docker network inspect -f '{{(index .IPAM.Config 0).Gateway}}' "$NET")"
+real_ip() { https whoami.test -H 'X-Real-Ip: 203.0.113.5' "https://whoami.test:$HTTPS/" | tr -d '\r' | sed -n 's/^X-Real-Ip: //p'; }
+assert_eq "$(real_ip)" "$gateway" "a claimed address must be replaced"
+echo "TRUSTED_PROXY_IPS='$gateway/32'" >> "$stack/.env"
+dc up -d --wait --wait-timeout 60 >/dev/null 2>&1 || { dc ps; die "stack did not become healthy with TRUSTED_PROXY_IPS"; }
+for _ in $(seq 1 30); do
+  [ "$(https whoami.test -o /dev/null -w '%{http_code}' "https://whoami.test:$HTTPS/")" = 200 ] && break
+  sleep 1
+done
+assert_eq "$(real_ip)" "203.0.113.5" "the address from a trusted proxy must be kept"
+
 echo
 echo "traefik tests: OK"

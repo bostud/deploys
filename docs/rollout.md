@@ -200,10 +200,10 @@ Identity ID не є секретом: його видно на сторінці 
 
 Подробиці: [migrate-from-nginx.md](migrate-from-nginx.md) §4–5.
 
-- [ ] Видалити `HTTP_PORT`/`HTTPS_PORT` з `vps-infra:/traefik`.
+- [ ] Видалити `HTTP_PORT`, `HTTPS_PORT` і `TRUSTED_PROXY_IPS` з `vps-infra:/traefik`.
 - [ ] На сервері:
   ```bash
-  sudo sed -i '/^HTTP_PORT=/d; /^HTTPS_PORT=/d' /opt/traefik/.env
+  sudo sed -i '/^HTTP_PORT=/d; /^HTTPS_PORT=/d; /^TRUSTED_PROXY_IPS=/d' /opt/traefik/.env
   sudo systemctl stop nginx
   cd /opt/traefik && docker compose up -d --wait
   ```

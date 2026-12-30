@@ -53,7 +53,12 @@ docker exec brands-prod-mongodb-1 mongosh brands --quiet --eval \
 
 ## 2. Traefik на тимчасових портах
 
-1. У секрет `traefik-env` додати `HTTP_PORT='8000'`, `HTTPS_PORT='8443'` (нова версія, [secrets.md](secrets.md) §4).
+1. У секрет `traefik-env` додати `HTTP_PORT='8000'`, `HTTPS_PORT='8443'` і `TRUSTED_PROXY_IPS` (нова версія, [secrets.md](secrets.md) §4).
+   `TRUSTED_PROXY_IPS` — адреса, з якої Traefik бачить nginx: шлюз мережі `proxy`. Дізнатися на сервері:
+   ```bash
+   docker network inspect proxy --format '{{(index .IPAM.Config 0).Gateway}}/32'   # наприклад 172.18.0.1/32
+   ```
+   Без неї Traefik замінює `X-Real-Ip` від nginx адресою Docker-мережі, і застосунки не розрізняють відвідувачів (zapys тоді не обмежує кількість запитів). У блоці nginx, що пересилає на Traefik, потрібен рядок `proxy_set_header X-Real-IP $remote_addr;`.
 2. Actions → **server** → Run workflow.
 3. Перевірка на сервері: eventhub через Traefik (сертифікат поки самопідписаний, тож `-k`):
    ```bash
@@ -92,10 +97,10 @@ docker exec brands-prod-mongodb-1 mongosh brands --quiet --eval \
 
 ## 4. Перемикання (≈1 хв простою)
 
-1. У секреті `traefik-env` видалити `HTTP_PORT` і `HTTPS_PORT` (нова версія). Наступний запуск `server` уже не поверне тимчасові порти.
+1. У секреті `traefik-env` видалити `HTTP_PORT`, `HTTPS_PORT` і `TRUSTED_PROXY_IPS` (нова версія). Наступний запуск `server` уже не поверне тимчасові порти.
 2. На сервері одним блоком:
    ```bash
-   sudo sed -i '/^HTTP_PORT=/d; /^HTTPS_PORT=/d' /opt/traefik/.env
+   sudo sed -i '/^HTTP_PORT=/d; /^HTTPS_PORT=/d; /^TRUSTED_PROXY_IPS=/d' /opt/traefik/.env
    sudo systemctl stop nginx
    cd /opt/traefik && docker compose up -d --wait
    ```

@@ -72,7 +72,7 @@ Actions → **server** → Run workflow (далі запускається са�
 - логінить Docker у ghcr.io (`ghcr-read-token`);
 - виконує `docker compose up -d --wait`.
 
-Поки nginx займає 80/443, у `traefik-env` мають бути `HTTP_PORT='8000'` і `HTTPS_PORT='8443'`, інакше Traefik не стартує ([migrate-from-nginx.md](migrate-from-nginx.md)).
+Поки nginx займає 80/443, у `traefik-env` мають бути `HTTP_PORT='8000'` і `HTTPS_PORT='8443'`, інакше Traefik не стартує, і `TRUSTED_PROXY_IPS`, щоб застосунки бачили адреси відвідувачів ([migrate-from-nginx.md](migrate-from-nginx.md) §2).
 
 Перевірка на сервері:
 
